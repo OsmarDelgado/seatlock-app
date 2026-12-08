@@ -419,3 +419,4 @@ Spec: https://www.conventionalcommits.org/en/v1.0.0/
   branch, push and open the pull request (§15); deliver a summary with (1) what was done, (2) how to verify
   it, (3) deviations from this document and why, (4) risks or pending items. Then **stop** and wait for review.
 - When torn between two reasonable options, pick the simpler one and record it in `docs/decisions.md`.
+- Installed agent skills are guidance; when one conflicts with this document, this document wins.

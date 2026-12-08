@@ -26,3 +26,8 @@ npm-debug.log*
 
 # Local workflow notes
 odd/
+
+# Local AI agent skills (installed per machine with autoskills)
+.agents/
+.claude/
+skills-lock.json
