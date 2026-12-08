@@ -1,4 +1,5 @@
 import type { DataSourceOptions } from 'typeorm';
+import { ENTITIES } from '../database/entities.js';
 import { InitialSchema1796601600000 } from '../database/migrations/1796601600000-initial-schema.js';
 import type { EnvironmentVariables } from './env.validation.js';
 
@@ -22,7 +23,7 @@ export function buildDataSourceOptions(env: DatabaseEnv): DataSourceOptions {
         password: env.DB_PASSWORD,
         database: env.DB_NAME,
         synchronize: false,
-        entities: [],
+        entities: ENTITIES,
         migrations: [InitialSchema1796601600000],
         extra: {
             max: env.DB_POOL_MAX,
