@@ -45,12 +45,15 @@ locked forever.
 | API docs | `@nestjs/swagger`, **only** when `NODE_ENV !== 'production'` |
 | Frontend | React + Vite + TypeScript 6 + React Router. No UI library. No Next.js |
 | Web serving | nginx (`nginxinc/nginx-unprivileged`) serves the build and proxies `/api` |
-| Monorepo | npm workspaces (`apps/api`, `apps/web`). No Nx/Turbo |
+| Package manager | pnpm `12.x`, pinned through `packageManager` in the root `package.json` |
+| Monorepo | pnpm workspaces (`pnpm-workspace.yaml`: `apps/*`). No Nx/Turbo |
 | Format and lint | Prettier + ESLint (flat config) + `typescript-eslint` + `eslint-config-prettier` (see §9) |
 
-Before installing, confirm real versions with `npm view <pkg> version`. Pin exact versions in
-`package.json` and commit `package-lock.json`. Also confirm that `typescript-eslint` supports
-TypeScript 6 (`npm view typescript-eslint peerDependencies`); if it does not, stop and report it.
+Before installing, confirm real versions with `pnpm view <pkg> version`. Pin exact versions in
+`package.json` and commit `pnpm-lock.yaml`. pnpm's strict `node_modules` is intentional: every package
+declares what it imports. If a tool needs hoisting, add the narrowest `public-hoist-pattern` to `.npmrc`
+and record why in `docs/decisions.md`. Also confirm that `typescript-eslint` supports
+TypeScript 6 (`pnpm view typescript-eslint peerDependencies`); if it does not, stop and report it.
 
 ## 3. Repository layout
 
@@ -84,7 +87,7 @@ TypeScript 6 (`npm view typescript-eslint peerDependencies`); if it does not, st
 ├─ docker-compose.dev.yml           # dev only: publishes Postgres on 127.0.0.1:5432
 ├─ eslint.config.js, .prettierrc.json, .prettierignore, .editorconfig
 ├─ .env.example
-├─ .nvmrc
+├─ .nvmrc, .npmrc, pnpm-workspace.yaml
 ├─ .github/workflows/ci.yml        # checks on every pull request and on main
 ├─ commitlint.config.js
 ├─ docs/decisions.md                # short ADRs
@@ -276,7 +279,7 @@ that never changes the language of an artifact.
 - UTF-8, LF line endings and a final newline in every file.
 - `.prettierrc.json`: `{ "tabWidth": 4, "printWidth": 120, "singleQuote": true, "trailingComma": "all", "endOfLine": "lf" }`
   with `overrides` setting `tabWidth: 2` for `*.{json,yml,yaml,md}`. `.editorconfig` mirrors the same for editors.
-- `npm run format` applies formatting and `npm run format:check` verifies it.
+- `pnpm format` applies formatting and `pnpm format:check` verifies it.
 
 ### Readability (enforced by ESLint)
 - `eslint.config.js` (flat config) at the root, in this order: `@eslint/js` recommended →
@@ -317,7 +320,10 @@ that never changes the language of an artifact.
   - `web`: non-root nginx; publishes **only** `3000:8080`; `depends_on: api (service_healthy)`.
   - Variables with defaults in the compose file (`${VAR:-dev_value}`) so it works without `.env`; defaults are for local use only and the README says so.
 - `docker-compose.dev.yml`: publishes Postgres on `127.0.0.1:5432` for development and host-side tests.
-- Multi-stage Dockerfiles (`deps` → `build` → `runtime`), `npm ci`, runtime with only `dist` + production deps, `USER node`, `.dockerignore`.
+- Multi-stage Dockerfiles (`deps` → `build` → `runtime`), `.dockerignore`, `USER node`.
+  - Node 26 images do not ship corepack: install pnpm with `npm install -g pnpm@<exact version from packageManager>`.
+  - `pnpm install --frozen-lockfile` in `deps`; the API runtime is produced with
+    `pnpm --filter @seatlock/api deploy --prod`, so it holds only `dist` + production dependencies.
 - nginx: SPA fallback (`try_files`), `proxy_pass /api/` to `http://api:3001/api/`, `X-Forwarded-For`, security headers and CSP `default-src 'self'`.
 
 ## 11. Seed
@@ -343,8 +349,8 @@ one `CANCELLED` trip; a development cashier whose plaintext API key comes from `
 
 ## 13. Commands (root)
 
-`npm run db:up` (dev Postgres), `npm run dev:api`, `npm run dev:web`, `npm run typecheck`, `npm run lint`,
-`npm run format`, `npm run format:check`, `npm test` (unit), `npm run test:e2e`, `docker compose up --build` (everything).
+`pnpm db:up` (dev Postgres), `pnpm dev:api`, `pnpm dev:web`, `pnpm typecheck`, `pnpm lint`,
+`pnpm format`, `pnpm format:check`, `pnpm test` (unit), `pnpm test:e2e`, `docker compose up --build` (everything).
 
 ## 14. Phases
 
@@ -352,11 +358,11 @@ Each phase ends with its "done when" criterion met. Phases 0–6 are the core pr
 
 | Phase | Scope | Done when |
 |---|---|---|
-| 0. Foundations | npm workspaces monorepo; `apps/api` (Nest 12 ESM, TS 6, SWC, Vitest) and `apps/web` (Vite + React); Prettier + ESLint (§9) and §13 scripts; **NodeAdapter spike (30 min timebox)**: helmet, ValidationPipe, throttler, dev Swagger and one E2E; validated config; `main.ts`; `GET /health`; full and dev compose; **CI workflow and commitlint (§15)** | `docker compose up --build` answers 200 on `/api/health` through nginx; `typecheck`, `lint` and `format:check` green locally and in CI; adapter decision in `docs/decisions.md` |
+| 0. Foundations | pnpm workspaces monorepo; `apps/api` (Nest 12 ESM, TS 6, SWC, Vitest) and `apps/web` (Vite + React); Prettier + ESLint (§9) and §13 scripts; **NodeAdapter spike (30 min timebox)**: helmet, ValidationPipe, throttler, dev Swagger and one E2E; validated config; `main.ts`; `GET /health`; full and dev compose; **CI workflow and commitlint (§15)** | `docker compose up --build` answers 200 on `/api/health` through nginx; `typecheck`, `lint` and `format:check` green locally and in CI; adapter decision in `docs/decisions.md` |
 | 1. Schema and seed | Initial SQL migration (§4), entities, seed (§11), `migrate` service | Migration and seed reproducible from scratch and re-runnable without errors |
 | 2. Trips | `GET /trips`, `/trips/:id`, `/trips/:id/availability`; problem+json filter and `DomainError` | Endpoints with validation and errors per §5; unit tests for the date window |
 | 3. Web purchase | Transactions A/B, idempotency, payment mock, `PricingService`, folio with savepoint, `POST /purchases/lookup`, `expireStale()` (no cron yet) | Happy path, decline and timeout work with curl; errors leak no internals |
-| 4. E2E tests | Every must-have E2E from §12 + pending unit tests | `npm test` and `npm run test:e2e` green, < 60 s |
+| 4. E2E tests | Every must-have E2E from §12 + pending unit tests | `pnpm test` and `pnpm test:e2e` green, < 60 s |
 | 5. Web frontend | Search → detail → checkout → result (with §5 polling) → lookup by folio; loading, error and success states | End-to-end flow works in Docker |
 | 6. README v1 | How to run, Mermaid E-R, decisions, assumptions, edge cases, invariant query, risks, next iteration | README followable by someone without context |
 | 7. POS channel | `cashiers`, guard, `/pos/purchases`, `GET /pos/purchases/:folio`, `/pos` screen | POS E2E (401/403/201) green |
@@ -400,8 +406,9 @@ Spec: https://www.conventionalcommits.org/en/v1.0.0/
   `body-max-line-length: 72`), run in CI over the pull request's commit range. Merge commits are ignored.
 
 ### CI (`.github/workflows/ci.yml`)
-- Runs on every pull request and on pushes to `main`, using the Node version from `.nvmrc` and `npm ci`.
-- Jobs: commitlint (pull requests only), `format:check`, `lint`, `typecheck`, `npm test`, and `npm run test:e2e`
+- Runs on every pull request and on pushes to `main`, using the Node version from `.nvmrc`, `pnpm/action-setup`
+  (version from `packageManager`) and `pnpm install --frozen-lockfile`.
+- Jobs: commitlint (pull requests only), `format:check`, `lint`, `typecheck`, `pnpm test`, and `pnpm test:e2e`
   against a `postgres:17-alpine` service container.
 - Every job must pass before merging.
 

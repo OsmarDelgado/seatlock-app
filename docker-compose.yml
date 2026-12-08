@@ -1,0 +1,83 @@
+name: seatlock
+
+# Defaults below are for local use only. Override them through the environment
+# or a .env file (see .env.example) for anything that is not a local machine.
+x-api-environment: &api-environment
+  NODE_ENV: production
+  PORT: 3001
+  DB_HOST: db
+  DB_PORT: 5432
+  DB_USER: ${DB_USER:-seatlock}
+  DB_PASSWORD: ${DB_PASSWORD:-seatlock_dev_password}
+  DB_NAME: ${DB_NAME:-seatlock}
+  DB_POOL_MAX: ${DB_POOL_MAX:-20}
+  RESERVATION_TTL_SECONDS: ${RESERVATION_TTL_SECONDS:-600}
+  SALES_CUTOFF_MINUTES: ${SALES_CUTOFF_MINUTES:-30}
+  MAX_TICKETS_PER_PURCHASE: ${MAX_TICKETS_PER_PURCHASE:-10}
+  MAX_ITEMS_PER_PURCHASE: ${MAX_ITEMS_PER_PURCHASE:-5}
+  PAYMENT_TIMEOUT_MS: ${PAYMENT_TIMEOUT_MS:-5000}
+  DEFAULT_CURRENCY: ${DEFAULT_CURRENCY:-MXN}
+  JOBS_ENABLED: ${JOBS_ENABLED:-true}
+  THROTTLE_ENABLED: ${THROTTLE_ENABLED:-true}
+  BUSINESS_TIMEZONE: ${BUSINESS_TIMEZONE:-America/Mexico_City}
+
+x-api-build: &api-build
+  context: .
+  dockerfile: apps/api/Dockerfile
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: ${DB_USER:-seatlock}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-seatlock_dev_password}
+      POSTGRES_DB: ${DB_NAME:-seatlock}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+      - ./docker/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  migrate:
+    image: seatlock-api:local
+    build: *api-build
+    command: ['node', 'dist/database/run-migrations.js']
+    environment: *api-environment
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: 'no'
+
+  api:
+    image: seatlock-api:local
+    build: *api-build
+    environment: *api-environment
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:3001/api/health > /dev/null || exit 1']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
+  web:
+    image: seatlock-web:local
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    ports:
+      - '3000:8080'
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  db-data:

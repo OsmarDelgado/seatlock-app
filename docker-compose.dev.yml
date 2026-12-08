@@ -1,0 +1,6 @@
+# Development only: publishes Postgres on the loopback interface
+# so the API and the E2E suite can run on the host.
+services:
+  db:
+    ports:
+      - '127.0.0.1:5432:5432'

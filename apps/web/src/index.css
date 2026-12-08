@@ -1,0 +1,29 @@
+:root {
+    font-family: system-ui, sans-serif;
+    color: #1f2933;
+    background: #f5f7fa;
+}
+
+body {
+    margin: 0;
+}
+
+.page {
+    max-width: 40rem;
+    margin: 0 auto;
+    padding: 2rem 1rem;
+}
+
+.status {
+    padding: 0.75rem 1rem;
+    border-radius: 0.5rem;
+    background: #e4e7eb;
+}
+
+.status--ok {
+    background: #e3f9e5;
+}
+
+.status--error {
+    background: #ffe3e3;
+}

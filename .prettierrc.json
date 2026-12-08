@@ -1,0 +1,15 @@
+{
+  "tabWidth": 4,
+  "printWidth": 120,
+  "singleQuote": true,
+  "trailingComma": "all",
+  "endOfLine": "lf",
+  "overrides": [
+    {
+      "files": ["*.{json,yml,yaml,md}", ".swcrc"],
+      "options": {
+        "tabWidth": 2
+      }
+    }
+  ]
+}
