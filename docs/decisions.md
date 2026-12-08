@@ -68,3 +68,21 @@ health check is an infrastructure probe, not a business rule.
 **Decision.** `.prettierignore` lists `CLAUDE.md` so formatting never rewrites it.
 
 **Consequences.** Every other Markdown file follows Prettier.
+
+## ADR-006: Docker images and the API deploy output
+
+**Context.** The API runtime image must hold only `dist` and production dependencies, built with pnpm 12.
+
+**Decision.**
+
+- `pnpm --filter @seatlock/api deploy --prod /out` works in pnpm 12 without `--legacy` or
+  `inject-workspace-packages`, because the API has no workspace dependencies. `apps/api/package.json` declares
+  `"files": ["dist"]` so the deploy output does not copy sources, tests or tool configs.
+- Both Dockerfiles use the repository root as build context so they can read the lockfile and workspace files, and
+  install only their own package with `--filter`.
+- `migrate` and `api` share one image (`seatlock-api:local`); `migrate` overrides the command.
+- The web image uses `nginxinc/nginx-unprivileged:1.31-alpine` (runs as a non-root user on port 8080). Security
+  headers are added by nginx for static files only; API responses keep the headers set by helmet, so they are not
+  duplicated. nginx overwrites `X-Forwarded-For` with the peer address because it is the edge of the stack.
+
+**Consequences.** Adding a workspace dependency to the API later requires revisiting the deploy flags.
