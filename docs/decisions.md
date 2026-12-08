@@ -166,3 +166,24 @@ RFC 9457 `type`.
 
 **Consequences.** Clients can switch on `code` for every error, including infrastructure ones; debugging a 500
 needs the request id to find the log line.
+
+## ADR-010: Trip search details
+
+**Context.** CLAUDE.md section 7 fixes the local-day window, the case-insensitive exact match and the default order,
+but not how cancelled trips, ties or trips without tiers behave.
+
+**Decision.**
+
+- The local-day window stays in SQL exactly as section 7 writes it, with `BUSINESS_TIMEZONE` passed as a parameter
+  (`AT TIME ZONE $4`). No TypeScript date arithmetic exists, so there is no `departure-window.ts`; the unit tests
+  cover the input instead (`trips/calendar-date.ts`: `YYYY-MM-DD` that names a real day, years 0001 to 9999), and
+  E2E tests cover the local-midnight boundaries.
+- Cancelled trips are listed with their `status`: the contract returns `status`, and hiding them is a UI choice.
+- Order: `departure_at ASC, id ASC`; the `id` tiebreaker keeps pages stable for trips that depart together. The
+  repository picks the clause from the `TripSearchOrder` allowlist in `trips.constants.ts`. The constant fragments
+  (filters and order) are the only text placed into the SQL; every value is a bound parameter.
+- `currency` is the currency of the cheapest tier; `minPriceCents` and `currency` are `null` for a trip without
+  tiers (the seed never creates one), and its `availableTotal` is 0.
+- `total` comes from a separate `count(*)` with the same filters, so a page past the end still reports it.
+
+**Consequences.** Two queries per search; both use the route index when origin and destination are given.
