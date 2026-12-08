@@ -1,0 +1,37 @@
+import { describe, expect, it } from 'vitest';
+import { NodeEnvironment, validateEnv } from './env.validation.js';
+
+const requiredVars = {
+    DB_HOST: 'localhost',
+    DB_USER: 'seatlock',
+    DB_PASSWORD: 'secret',
+    DB_NAME: 'seatlock',
+};
+
+describe('validateEnv', () => {
+    it('applies defaults and converts strings to typed values', () => {
+        const env = validateEnv({ ...requiredVars, DB_PORT: '6543', THROTTLE_ENABLED: 'false' });
+
+        expect(env.NODE_ENV).toBe(NodeEnvironment.Development);
+        expect(env.PORT).toBe(3001);
+        expect(env.DB_PORT).toBe(6543);
+        expect(env.THROTTLE_ENABLED).toBe(false);
+        expect(env.JOBS_ENABLED).toBe(true);
+        expect(env.BUSINESS_TIMEZONE).toBe('America/Mexico_City');
+    });
+
+    it('rejects a missing required variable', () => {
+        const withoutHost: Record<string, string> = { ...requiredVars };
+        delete withoutHost.DB_HOST;
+
+        expect(() => validateEnv(withoutHost)).toThrow(/DB_HOST/);
+    });
+
+    it('rejects a value with the wrong type', () => {
+        expect(() => validateEnv({ ...requiredVars, DB_POOL_MAX: 'many' })).toThrow(/DB_POOL_MAX/);
+    });
+
+    it('rejects a boolean flag that is not true or false', () => {
+        expect(() => validateEnv({ ...requiredVars, JOBS_ENABLED: 'yes' })).toThrow(/JOBS_ENABLED/);
+    });
+});

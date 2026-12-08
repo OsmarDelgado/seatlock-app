@@ -6,7 +6,7 @@
   "endOfLine": "lf",
   "overrides": [
     {
-      "files": "*.{json,yml,yaml,md}",
+      "files": ["*.{json,yml,yaml,md}", ".swcrc"],
       "options": {
         "tabWidth": 2
       }
