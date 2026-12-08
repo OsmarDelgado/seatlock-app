@@ -9,6 +9,7 @@ export const LogEvent = {
     SeedCompleted: 'seed.completed',
     SeedFailed: 'seed.failed',
     HealthDbDown: 'health.db_down',
+    HttpInternalError: 'http.internal_error',
 } as const;
 
 export type LogEvent = (typeof LogEvent)[keyof typeof LogEvent];

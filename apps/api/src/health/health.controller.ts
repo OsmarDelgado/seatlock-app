@@ -1,5 +1,6 @@
-import { Controller, Get, ServiceUnavailableException } from '@nestjs/common';
+import { Controller, Get } from '@nestjs/common';
 import { ApiOkResponse, ApiServiceUnavailableResponse, ApiTags } from '@nestjs/swagger';
+import { DomainError, ErrorCode } from '../common/domain-error.js';
 import { type HealthStatus, HealthService } from './health.service.js';
 
 @ApiTags('health')
@@ -13,7 +14,7 @@ export class HealthController {
     async check(): Promise<HealthStatus> {
         const health = await this.healthService.check();
         if (health.db === 'down') {
-            throw new ServiceUnavailableException(health);
+            throw new DomainError(ErrorCode.ServiceUnavailable, 'The database does not answer.', { db: health.db });
         }
         return health;
     }
