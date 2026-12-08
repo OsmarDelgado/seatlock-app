@@ -247,6 +247,11 @@ Variables (validated at startup, with defaults in `.env.example`):
 - **Typed SQL:** `manager.query()` returns `any`. Every raw query assigns its result to an explicit row type
   declared next to the repository (`const rows: ReservedTierRow[] = await manager.query(...)`) and is mapped to
   a domain object before leaving the repository. No `any` outside the repository.
+- **Constants and auxiliary functions:** colocated first, in the module that uses them
+  (`trips.constants.ts`, `departure-window.ts`), as flat files next to the rest of the module; no
+  `constants/` or `helpers/` subfolders. Promote to `common/` only when a second module really needs it,
+  into a file named after what it does (`common/database-constraints.ts`), never `helpers.ts` or `utils.ts`.
+  Configuration is not a constant: anything that may change per environment comes from the validated env (§7).
 - **Errors:** services throw `DomainError(code, message, extensions?)`, never `HttpException`. The global filter translates to HTTP.
 - **Adapter-agnostic:** no `@Res()`, no Express-typed `@Req()`, no imports of `express` types. Switching adapters must touch only `main.ts` and the test helper.
 - Forbidden: `synchronize: true`; price/total/channel/cashier in input DTOs; `float` for money; string interpolation in SQL; unjustified `any`; `console` (see §9).
