@@ -6,6 +6,8 @@ export const LogEvent = {
     AppStarted: 'app.started',
     MigrationsCompleted: 'migrations.completed',
     MigrationsFailed: 'migrations.failed',
+    SeedCompleted: 'seed.completed',
+    SeedFailed: 'seed.failed',
     HealthDbDown: 'health.db_down',
 } as const;
 

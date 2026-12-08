@@ -86,3 +86,46 @@ health check is an infrastructure probe, not a business rule.
   duplicated. nginx overwrites `X-Forwarded-For` with the peer address because it is the edge of the stack.
 
 **Consequences.** Adding a workspace dependency to the API later requires revisiting the deploy flags.
+
+## ADR-007: Initial schema conventions
+
+**Context.** The data model is a single handwritten SQL migration. Some details are not fixed by the model table:
+constraint names, `updated_at` maintenance, and the defaults of a few columns.
+
+**Decision.**
+
+- Every constraint and index has an explicit name following Postgres' own pattern (`<table>_<columns>_key`,
+  `<table>_<column>_fkey`, `<table>_<rule>_check`, `<table>_<columns>_idx`). Code matches only on
+  `ticket_tiers_capacity_check` and `purchases_folio_key`; the rest are predictable for logs and tests.
+- `purchases.updated_at` defaults to `now()` and the repository sets it explicitly (`updated_at = now()`) in every
+  `UPDATE`. A trigger would hide a write from the SQL that reads it, and only one table needs the column.
+- `trips.status` defaults to `'SCHEDULED'` and `tickets.issued_at` to `now()`. `purchases.status` and
+  `purchases.currency` have no default: the service always sets them.
+- Free-text lengths not given by the model: `cashiers.name varchar(80)`, `buyer_name varchar(120)`,
+  `buyer_email varchar(254)` (RFC 5321 limit), `payment_reference varchar(64)`.
+- The E2E global setup drops and recreates the `public` schema of the test database and runs the migrations, so
+  every run proves the schema can be built from scratch.
+
+**Consequences.** Any later `UPDATE purchases` must set `updated_at`; a review checklist item covers it.
+
+## ADR-008: Development seed
+
+**Context.** The `migrate` service must leave a usable catalogue and a POS cashier on every start, and running it
+again must never fail.
+
+**Decision.**
+
+- The seed lives in `src/database/seeds/` and runs through `run-seed.ts` after `run-migrations.ts`
+  (`sh -c '... && ...'` in the `migrate` service, so a failed migration skips the seed).
+- Every row has a fixed UUID and is inserted with `ON CONFLICT DO NOTHING` in one transaction. Departures are computed
+  in SQL as `date_trunc('day', now()) + <interval>` (or `now() + 20 minutes` for the trip inside the sales cutoff).
+- `SEED_POS_API_KEY` is optional in `validateEnv()` (the API never reads it) and required by the seed, which fails
+  with `SEED_POS_API_KEY is required to run the seed`. The compose file and `.env.example` carry a development value.
+- `run-seed.ts` reads the validated configuration exported by `data-source.ts`, the only file that touches
+  `process.env`.
+
+**Consequences (known limitations).**
+
+- On an existing volume, `ON CONFLICT DO NOTHING` keeps the dates of the first run, so seeded trips eventually depart
+  in the past (the cutoff trip after 20 minutes). Recreate the volume (`docker compose down -v`) to refresh them.
+- Changing `SEED_POS_API_KEY` on an existing volume does not update the stored hash for the same reason.
