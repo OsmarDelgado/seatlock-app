@@ -86,3 +86,24 @@ health check is an infrastructure probe, not a business rule.
   duplicated. nginx overwrites `X-Forwarded-For` with the peer address because it is the edge of the stack.
 
 **Consequences.** Adding a workspace dependency to the API later requires revisiting the deploy flags.
+
+## ADR-007: Initial schema conventions
+
+**Context.** The data model is a single handwritten SQL migration. Some details are not fixed by the model table:
+constraint names, `updated_at` maintenance, and the defaults of a few columns.
+
+**Decision.**
+
+- Every constraint and index has an explicit name following Postgres' own pattern (`<table>_<columns>_key`,
+  `<table>_<column>_fkey`, `<table>_<rule>_check`, `<table>_<columns>_idx`). Code matches only on
+  `ticket_tiers_capacity_check` and `purchases_folio_key`; the rest are predictable for logs and tests.
+- `purchases.updated_at` defaults to `now()` and the repository sets it explicitly (`updated_at = now()`) in every
+  `UPDATE`. A trigger would hide a write from the SQL that reads it, and only one table needs the column.
+- `trips.status` defaults to `'SCHEDULED'` and `tickets.issued_at` to `now()`. `purchases.status` and
+  `purchases.currency` have no default: the service always sets them.
+- Free-text lengths not given by the model: `cashiers.name varchar(80)`, `buyer_name varchar(120)`,
+  `buyer_email varchar(254)` (RFC 5321 limit), `payment_reference varchar(64)`.
+- The E2E global setup drops and recreates the `public` schema of the test database and runs the migrations, so
+  every run proves the schema can be built from scratch.
+
+**Consequences.** Any later `UPDATE purchases` must set `updated_at`; a review checklist item covers it.

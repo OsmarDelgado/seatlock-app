@@ -1,4 +1,5 @@
 import type { DataSourceOptions } from 'typeorm';
+import { InitialSchema1796601600000 } from '../database/migrations/1796601600000-initial-schema.js';
 import type { EnvironmentVariables } from './env.validation.js';
 
 export type DatabaseEnv = Pick<
@@ -10,7 +11,7 @@ const CONNECTION_TIMEOUT_MS = 5_000;
 
 /**
  * Single source of the TypeORM options, shared by the Nest module and the migrations CLI.
- * Entities and migrations are explicit arrays (no globs); later phases register them here.
+ * Entities and migrations are explicit arrays (no globs).
  */
 export function buildDataSourceOptions(env: DatabaseEnv): DataSourceOptions {
     return {
@@ -22,7 +23,7 @@ export function buildDataSourceOptions(env: DatabaseEnv): DataSourceOptions {
         database: env.DB_NAME,
         synchronize: false,
         entities: [],
-        migrations: [],
+        migrations: [InitialSchema1796601600000],
         extra: {
             max: env.DB_POOL_MAX,
             connectionTimeoutMillis: CONNECTION_TIMEOUT_MS,
