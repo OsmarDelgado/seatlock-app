@@ -45,8 +45,12 @@ services:
   migrate:
     image: seatlock-api:local
     build: *api-build
-    command: ['node', 'dist/database/run-migrations.js']
-    environment: *api-environment
+    # Applies pending migrations, then the idempotent development seed.
+    command: ['sh', '-c', 'node dist/database/run-migrations.js && node dist/database/run-seed.js']
+    environment:
+      <<: *api-environment
+      # Development value: plaintext POS key of the seeded cashier.
+      SEED_POS_API_KEY: ${SEED_POS_API_KEY:-dev-pos-key-change-me-0001}
     depends_on:
       db:
         condition: service_healthy

@@ -1,5 +1,17 @@
 import { plainToInstance, Transform, Type } from 'class-transformer';
-import { IsBoolean, IsEnum, IsInt, IsNotEmpty, IsString, Length, Max, Min, validateSync } from 'class-validator';
+import {
+    IsBoolean,
+    IsEnum,
+    IsInt,
+    IsNotEmpty,
+    IsOptional,
+    IsString,
+    Length,
+    Max,
+    Min,
+    MinLength,
+    validateSync,
+} from 'class-validator';
 
 export enum NodeEnvironment {
     Development = 'development',
@@ -98,6 +110,12 @@ export class EnvironmentVariables {
     @IsString()
     @IsNotEmpty()
     BUSINESS_TIMEZONE = 'America/Mexico_City';
+
+    /** Plaintext POS key of the development cashier. Only the seed script needs it (and then requires it). */
+    @IsOptional()
+    @IsString()
+    @MinLength(16)
+    SEED_POS_API_KEY?: string;
 }
 
 /**

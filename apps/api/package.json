@@ -11,6 +11,7 @@
     "dev": "nest start --watch",
     "start": "node dist/main.js",
     "migrate": "node dist/database/run-migrations.js",
+    "seed": "node dist/database/run-seed.js",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run --config vitest.config.ts",
     "test:e2e": "vitest run --config vitest.e2e.config.ts"

@@ -34,4 +34,15 @@ describe('validateEnv', () => {
     it('rejects a boolean flag that is not true or false', () => {
         expect(() => validateEnv({ ...requiredVars, JOBS_ENABLED: 'yes' })).toThrow(/JOBS_ENABLED/);
     });
+
+    it('leaves SEED_POS_API_KEY optional for the API', () => {
+        expect(validateEnv(requiredVars).SEED_POS_API_KEY).toBeUndefined();
+        expect(validateEnv({ ...requiredVars, SEED_POS_API_KEY: 'dev-pos-key-0123456789' }).SEED_POS_API_KEY).toBe(
+            'dev-pos-key-0123456789',
+        );
+    });
+
+    it('rejects a SEED_POS_API_KEY shorter than 16 characters', () => {
+        expect(() => validateEnv({ ...requiredVars, SEED_POS_API_KEY: 'short' })).toThrow(/SEED_POS_API_KEY/);
+    });
 });

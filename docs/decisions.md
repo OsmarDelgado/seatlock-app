@@ -107,3 +107,25 @@ constraint names, `updated_at` maintenance, and the defaults of a few columns.
   every run proves the schema can be built from scratch.
 
 **Consequences.** Any later `UPDATE purchases` must set `updated_at`; a review checklist item covers it.
+
+## ADR-008: Development seed
+
+**Context.** The `migrate` service must leave a usable catalogue and a POS cashier on every start, and running it
+again must never fail.
+
+**Decision.**
+
+- The seed lives in `src/database/seeds/` and runs through `run-seed.ts` after `run-migrations.ts`
+  (`sh -c '... && ...'` in the `migrate` service, so a failed migration skips the seed).
+- Every row has a fixed UUID and is inserted with `ON CONFLICT DO NOTHING` in one transaction. Departures are computed
+  in SQL as `date_trunc('day', now()) + <interval>` (or `now() + 20 minutes` for the trip inside the sales cutoff).
+- `SEED_POS_API_KEY` is optional in `validateEnv()` (the API never reads it) and required by the seed, which fails
+  with `SEED_POS_API_KEY is required to run the seed`. The compose file and `.env.example` carry a development value.
+- `run-seed.ts` reads the validated configuration exported by `data-source.ts`, the only file that touches
+  `process.env`.
+
+**Consequences (known limitations).**
+
+- On an existing volume, `ON CONFLICT DO NOTHING` keeps the dates of the first run, so seeded trips eventually depart
+  in the past (the cutoff trip after 20 minutes). Recreate the volume (`docker compose down -v`) to refresh them.
+- Changing `SEED_POS_API_KEY` on an existing volume does not update the stored hash for the same reason.
