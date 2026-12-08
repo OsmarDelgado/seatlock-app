@@ -43,6 +43,41 @@ interface TripSummaryRow {
     available_total: number;
 }
 
+export interface TierDetail {
+    code: string;
+    name: string;
+    priceCents: number;
+    currency: string;
+    capacity: number;
+    available: number;
+}
+
+export interface TripWithTiers {
+    id: string;
+    origin: string;
+    destination: string;
+    departureAt: Date;
+    status: TripStatus;
+    tiers: TierDetail[];
+}
+
+interface TripRow {
+    id: string;
+    origin: string;
+    destination: string;
+    departure_at: Date;
+    status: TripStatus;
+}
+
+interface TierRow {
+    code: string;
+    name: string;
+    price_cents: number;
+    currency: string;
+    capacity: number;
+    available: number;
+}
+
 interface CountRow {
     total: number;
 }
@@ -75,6 +110,17 @@ function toTripSummary(row: TripSummaryRow): TripSummary {
         minPriceCents: row.min_price_cents,
         currency: row.currency,
         availableTotal: row.available_total,
+    };
+}
+
+function toTierDetail(row: TierRow): TierDetail {
+    return {
+        code: row.code,
+        name: row.name,
+        priceCents: row.price_cents,
+        currency: row.currency,
+        capacity: row.capacity,
+        available: row.available,
     };
 }
 
@@ -112,5 +158,35 @@ export class TripsRepository {
         );
 
         return { items: rows.map(toTripSummary), total: counts[0].total };
+    }
+
+    /** The trip and its tiers, cheapest first (code breaks ties); null when the trip does not exist. */
+    async findWithTiers(tripId: string): Promise<TripWithTiers | null> {
+        const trips: TripRow[] = await this.dataSource.query(
+            `SELECT id, origin, destination, departure_at, status FROM trips WHERE id = $1`,
+            [tripId],
+        );
+        if (trips.length === 0) {
+            return null;
+        }
+        const tiers: TierRow[] = await this.dataSource.query(
+            `
+            SELECT code, name, price_cents, currency, capacity,
+                   capacity - sold_count - reserved_count AS available
+            FROM ticket_tiers
+            WHERE trip_id = $1
+            ORDER BY price_cents ASC, code ASC
+            `,
+            [tripId],
+        );
+        const [trip] = trips;
+        return {
+            id: trip.id,
+            origin: trip.origin,
+            destination: trip.destination,
+            departureAt: trip.departure_at,
+            status: trip.status,
+            tiers: tiers.map(toTierDetail),
+        };
     }
 }

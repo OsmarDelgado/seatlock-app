@@ -187,3 +187,19 @@ but not how cancelled trips, ties or trips without tiers behave.
 - `total` comes from a separate `count(*)` with the same filters, so a page past the end still reports it.
 
 **Consequences.** Two queries per search; both use the route index when origin and destination are given.
+
+## ADR-011: Trip detail and availability
+
+**Context.** CLAUDE.md section 5 fixes the payload of `GET /trips/:id` and `/availability` but not the tier order
+or where the sales window is computed.
+
+**Decision.**
+
+- Tiers are ordered by `price_cents ASC, code ASC`: the cheapest option first, stable for equal prices.
+- `salesOpen` is `trips/sales-window.ts`, a pure function of `departureAt`, `status`, `now` and the cutoff: open only
+  while `SCHEDULED` and `now < departureAt - SALES_CUTOFF_MINUTES`, so exactly at the cutoff it is closed. The
+  service passes `new Date()`; Phase 3 re-checks the rule in SQL inside the purchase transaction.
+- `:id` is validated as UUID v4 through a params DTO, so a malformed id is a 400 `VALIDATION_ERROR` and an unknown
+  one a 404 `TRIP_NOT_FOUND`. The fixed seed ids were checked and already are valid v4 (a unit test guards it).
+
+**Consequences.** The availability shown is informational: the conditional `UPDATE` in Phase 3 is the real check.
