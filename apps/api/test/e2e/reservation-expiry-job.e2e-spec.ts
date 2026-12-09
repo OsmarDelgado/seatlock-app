@@ -8,6 +8,7 @@ import {
     EXPIRY_JOB_OPTIONS,
     ReservationExpiryJob,
 } from '../../src/purchases/reservation-expiry.job.js';
+import { PurchasesRepository } from '../../src/purchases/purchases.repository.js';
 import { ReservationExpiryService } from '../../src/purchases/reservation-expiry.service.js';
 import { assertInventoryInvariant } from '../helpers/assert-inventory-invariant.js';
 import { createTestApp } from '../helpers/create-test-app.js';
@@ -108,6 +109,33 @@ describe('ReservationExpiryJob wiring', () => {
                 event: 'reservation.expiry_failed',
             });
             expect(app.get(ReservationExpiryJob)).toBeDefined();
+        } finally {
+            await app.close();
+        }
+    });
+
+    it('finalizes a charged purchase on its own, even past its expiry, while it expires a stale one', async () => {
+        vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+        const app = await createTestApp([], (builder) =>
+            builder.overrideProvider(EXPIRY_JOB_OPTIONS).useValue({ enabled: true, intervalMs: SHORT_INTERVAL_MS }),
+        );
+        try {
+            vi.spyOn(app.get(PurchasesRepository), 'insertTicket').mockRejectedValueOnce(new Error('deadlock'));
+            const charged = await postPurchase(app, purchaseBody(tripId));
+            expect(charged.status).toBe(202);
+            await holdAndMakeStale(app);
+            await dataSource.query(`UPDATE purchases SET expires_at = now() - interval '1 minute'`);
+
+            await waitFor(async () => (await tierCounters(dataSource, tripId))[0].reserved === 0);
+
+            const rows: { status: string; payment_result: string }[] = await dataSource.query(
+                `SELECT status, payment_result FROM purchases ORDER BY payment_result`,
+            );
+            expect(rows).toEqual([
+                { status: 'CONFIRMED', payment_result: 'SUCCEEDED' },
+                { status: 'EXPIRED', payment_result: 'UNKNOWN' },
+            ]);
+            expect((await tierCounters(dataSource, tripId))[0].sold).toBe(1);
         } finally {
             await app.close();
         }

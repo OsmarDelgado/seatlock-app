@@ -1,14 +1,21 @@
 import { Logger } from '@nestjs/common';
 import { SchedulerRegistry } from '@nestjs/schedule';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { EXPIRY_BATCH_SIZE, EXPIRY_JOB_MAX_RUNS_PER_TICK } from './purchases.constants.js';
+import type { ChargeFinalizationService } from './charge-finalization.service.js';
+import { EXPIRY_BATCH_SIZE, EXPIRY_JOB_MAX_RUNS_PER_TICK, SHUTDOWN_WAIT_MS } from './purchases.constants.js';
 import { EXPIRY_JOB_NAME, ReservationExpiryJob } from './reservation-expiry.job.js';
 import type { ReservationExpiryService } from './reservation-expiry.service.js';
 
-function build(expireStale: ReturnType<typeof vi.fn>, enabled = true, intervalMs = 60_000) {
+function build(
+    expireStale: ReturnType<typeof vi.fn>,
+    enabled = true,
+    intervalMs = 60_000,
+    finalizeCharged: ReturnType<typeof vi.fn> = vi.fn().mockResolvedValue(0),
+) {
     const registry = new SchedulerRegistry();
-    const service = { expireStale } as unknown as ReservationExpiryService;
-    const job = new ReservationExpiryJob(service, registry, { enabled, intervalMs });
+    const expiry = { expireStale } as unknown as ReservationExpiryService;
+    const finalization = { finalizeCharged } as unknown as ChargeFinalizationService;
+    const job = new ReservationExpiryJob(finalization, expiry, registry, { enabled, intervalMs });
     return { job, registry };
 }
 
@@ -76,6 +83,7 @@ describe('ReservationExpiryJob', () => {
         const { job } = build(expireStale);
 
         const first = job.tick();
+        await vi.waitFor(() => expect(expireStale).toHaveBeenCalledTimes(1));
         await job.tick();
         expect(expireStale).toHaveBeenCalledTimes(1);
 
@@ -84,6 +92,101 @@ describe('ReservationExpiryJob', () => {
         expireStale.mockResolvedValue(0);
         await job.tick();
         expect(expireStale).toHaveBeenCalledTimes(2);
+    });
+
+    describe('finalizing charged purchases', () => {
+        it('finalizes before it expires, in the same tick', async () => {
+            const order: string[] = [];
+            const finalizeCharged = vi.fn().mockImplementation(() => {
+                order.push('finalize');
+                return Promise.resolve(0);
+            });
+            const expireStale = vi.fn().mockImplementation(() => {
+                order.push('expire');
+                return Promise.resolve(0);
+            });
+            const { job } = build(expireStale, true, 60_000, finalizeCharged);
+
+            await job.tick();
+
+            expect(order).toEqual(['finalize', 'expire']);
+        });
+
+        it('repeats the sweep while batches come back full, capped like the expiry', async () => {
+            const finalizeCharged = vi.fn().mockResolvedValue(EXPIRY_BATCH_SIZE);
+            const { job } = build(vi.fn().mockResolvedValue(0), true, 60_000, finalizeCharged);
+
+            await job.tick();
+
+            expect(finalizeCharged).toHaveBeenCalledTimes(EXPIRY_JOB_MAX_RUNS_PER_TICK);
+        });
+
+        it('still expires when the sweep fails, and logs the failure without SQL', async () => {
+            const error = vi.mocked(Logger.prototype.error);
+            const failure = Object.assign(new Error('SELECT secret'), { name: 'QueryFailedError' });
+            const expireStale = vi.fn().mockResolvedValue(0);
+            const { job } = build(expireStale, true, 60_000, vi.fn().mockRejectedValue(failure));
+
+            await job.tick();
+
+            expect(expireStale).toHaveBeenCalledTimes(1);
+            expect(error).toHaveBeenCalledWith({
+                event: 'purchase.finalization_sweep_failed',
+                errorType: 'QueryFailedError',
+            });
+        });
+
+        it('still finalizes when the expiry fails', async () => {
+            const finalizeCharged = vi.fn().mockResolvedValue(0);
+            const { job } = build(vi.fn().mockRejectedValue(new Error('down')), true, 60_000, finalizeCharged);
+
+            await expect(job.tick()).resolves.toBeUndefined();
+
+            expect(finalizeCharged).toHaveBeenCalledTimes(1);
+            expect(vi.mocked(Logger.prototype.error)).toHaveBeenCalledTimes(1);
+        });
+    });
+
+    describe('shutdown', () => {
+        it('waits for the tick in flight before it resolves', async () => {
+            let finish: (count: number) => void = () => undefined;
+            const expireStale = vi.fn().mockReturnValueOnce(new Promise<number>((resolve) => (finish = resolve)));
+            const { job } = build(expireStale);
+            const tick = job.tick();
+            await vi.waitFor(() => expect(expireStale).toHaveBeenCalledTimes(1));
+
+            let closed = false;
+            const shutdown = job.onModuleDestroy().then(() => (closed = true));
+            await Promise.resolve();
+            expect(closed).toBe(false);
+
+            finish(0);
+            await shutdown;
+            await tick;
+            expect(closed).toBe(true);
+        });
+
+        it('stops waiting after a bound when the tick never ends', async () => {
+            vi.useFakeTimers();
+            const { job } = build(vi.fn().mockReturnValue(new Promise<number>(() => undefined)));
+            void job.tick();
+            await vi.advanceTimersByTimeAsync(0);
+
+            let closed = false;
+            const shutdown = job.onModuleDestroy().then(() => (closed = true));
+            await vi.advanceTimersByTimeAsync(SHUTDOWN_WAIT_MS - 1);
+            expect(closed).toBe(false);
+            await vi.advanceTimersByTimeAsync(1);
+            await shutdown;
+
+            expect(closed).toBe(true);
+        });
+
+        it('resolves at once when no tick is running', async () => {
+            const { job } = build(vi.fn());
+
+            await expect(job.onModuleDestroy()).resolves.toBeUndefined();
+        });
     });
 
     describe('scheduling', () => {
@@ -106,7 +209,7 @@ describe('ReservationExpiryJob', () => {
             await vi.advanceTimersByTimeAsync(3_000);
             expect(expireStale).toHaveBeenCalledTimes(3);
 
-            job.onModuleDestroy();
+            await job.onModuleDestroy();
             expect(registry.getIntervals()).toEqual([]);
             await vi.advanceTimersByTimeAsync(3_000);
             expect(expireStale).toHaveBeenCalledTimes(3);

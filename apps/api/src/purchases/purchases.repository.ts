@@ -85,6 +85,23 @@ export interface TierQuantity {
     quantity: number;
 }
 
+/** A purchase whose charge succeeded but whose confirmation is still to be completed. */
+export interface ChargedPurchase {
+    id: string;
+    folio: string;
+    channel: SalesChannel;
+    cashierId: string | null;
+    reference: string | null;
+}
+
+interface ChargedPurchaseRow {
+    id: string;
+    folio: string;
+    channel: SalesChannel;
+    cashier_id: string | null;
+    payment_reference: string | null;
+}
+
 interface StalePurchaseRow {
     id: string;
     folio: string;
@@ -347,7 +364,8 @@ export class PurchasesRepository {
     }
 
     /**
-     * Locks the oldest PENDING_PAYMENT purchases whose reservation ended before `now`. `SKIP LOCKED` leaves the
+     * Locks the oldest PENDING_PAYMENT purchases whose reservation ended before `now`. A purchase whose charge
+     * succeeded is never listed: the customer paid, so it is finalized, not expired. `SKIP LOCKED` leaves the
      * rows another expiry run (or a settling request) holds to whoever holds them.
      */
     async lockStalePending(manager: EntityManager, now: Date, limit: number): Promise<StalePurchase[]> {
@@ -355,7 +373,7 @@ export class PurchasesRepository {
             `
             SELECT id, folio
             FROM purchases
-            WHERE status = 'PENDING_PAYMENT' AND expires_at < $1
+            WHERE status = 'PENDING_PAYMENT' AND expires_at < $1 AND payment_result IS DISTINCT FROM 'SUCCEEDED'
             ORDER BY expires_at
             LIMIT $2
             FOR UPDATE SKIP LOCKED
@@ -365,6 +383,38 @@ export class PurchasesRepository {
         return rows.map((row) => ({ id: row.id, folio: row.folio }));
     }
 
+    /** The oldest purchases charged but not yet confirmed. A plain read: each one is locked on its own later. */
+    async findChargedPending(manager: EntityManager, limit: number): Promise<ChargedPurchase[]> {
+        const rows: ChargedPurchaseRow[] = await manager.query(
+            `
+            SELECT id, folio, channel, cashier_id, payment_reference
+            FROM purchases
+            WHERE status = 'PENDING_PAYMENT' AND payment_result = 'SUCCEEDED'
+            ORDER BY created_at
+            LIMIT $1
+            `,
+            [limit],
+        );
+        return rows.map(toChargedPurchase);
+    }
+
+    /**
+     * Locks one charged purchase for confirmation, re-checking its state under the lock. null means another
+     * sweep holds it (`SKIP LOCKED`) or it was already confirmed.
+     */
+    async lockChargedPending(manager: EntityManager, purchaseId: string): Promise<ChargedPurchase | null> {
+        const rows: ChargedPurchaseRow[] = await manager.query(
+            `
+            SELECT id, folio, channel, cashier_id, payment_reference
+            FROM purchases
+            WHERE id = $1 AND status = 'PENDING_PAYMENT' AND payment_result = 'SUCCEEDED'
+            FOR UPDATE SKIP LOCKED
+            `,
+            [purchaseId],
+        );
+        return rows.length === 1 ? toChargedPurchase(rows[0]) : null;
+    }
+
     /** Returns the ids that actually changed; the status guard keeps a settled purchase from expiring. */
     async markExpired(manager: EntityManager, purchaseIds: string[]): Promise<string[]> {
         const rows = await updateReturning<IdRow>(
@@ -372,7 +422,7 @@ export class PurchasesRepository {
             `
             UPDATE purchases
             SET status = 'EXPIRED', updated_at = now()
-            WHERE id = ANY($1::uuid[]) AND status = 'PENDING_PAYMENT'
+            WHERE id = ANY($1::uuid[]) AND status = 'PENDING_PAYMENT' AND payment_result IS DISTINCT FROM 'SUCCEEDED'
             RETURNING id
             `,
             [purchaseIds],
@@ -477,4 +527,14 @@ export class PurchasesRepository {
             tickets: tickets.map((ticket) => ({ code: ticket.code, tierCode: ticket.tier_code })),
         };
     }
+}
+
+function toChargedPurchase(row: ChargedPurchaseRow): ChargedPurchase {
+    return {
+        id: row.id,
+        folio: row.folio,
+        channel: row.channel,
+        cashierId: row.cashier_id,
+        reference: row.payment_reference,
+    };
 }

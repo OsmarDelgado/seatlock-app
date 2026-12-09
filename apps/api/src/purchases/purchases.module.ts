@@ -3,6 +3,7 @@ import { ScheduleModule } from '@nestjs/schedule';
 import { AuthModule } from '../auth/auth.module.js';
 import { CodeGenerator } from '../common/crypto/code-generator.js';
 import { PaymentsModule } from '../payments/payments.module.js';
+import { ChargeFinalizationService } from './charge-finalization.service.js';
 import { InventoryRepository } from './inventory.repository.js';
 import { PosPurchasesController } from './pos-purchases.controller.js';
 import { PurchaseConfirmationService } from './purchase-confirmation.service.js';
@@ -19,6 +20,7 @@ import { PurchasesService } from './purchases.service.js';
     providers: [
         PurchasesService,
         PurchaseConfirmationService,
+        ChargeFinalizationService,
         ReservationExpiryService,
         expiryJobOptionsProvider,
         ReservationExpiryJob,
@@ -27,6 +29,6 @@ import { PurchasesService } from './purchases.service.js';
         PricingService,
         CodeGenerator,
     ],
-    exports: [ReservationExpiryService],
+    exports: [ReservationExpiryService, ChargeFinalizationService],
 })
 export class PurchasesModule {}

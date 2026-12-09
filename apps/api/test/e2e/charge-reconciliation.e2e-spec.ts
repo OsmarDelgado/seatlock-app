@@ -5,6 +5,9 @@ import type { DataSource } from 'typeorm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MockPaymentGateway } from '../../src/payments/mock-payment.gateway.js';
 import { PAYMENT_GATEWAY } from '../../src/payments/payment-gateway.port.js';
+import { ChargeFinalizationService } from '../../src/purchases/charge-finalization.service.js';
+import { PurchaseConfirmationService } from '../../src/purchases/purchase-confirmation.service.js';
+import { ReservationExpiryService } from '../../src/purchases/reservation-expiry.service.js';
 import { PurchasesRepository } from '../../src/purchases/purchases.repository.js';
 import { assertInventoryInvariant } from '../helpers/assert-inventory-invariant.js';
 import { createTestApp } from '../helpers/create-test-app.js';
@@ -12,6 +15,7 @@ import { createTestDataSource, truncateAllTables } from '../helpers/database.js'
 import { insertCashier, insertTripWithTiers, minutesFromNow } from '../helpers/fixtures.js';
 import {
     countRows,
+    getPosPurchase,
     postLookup,
     postPosPurchase,
     postPurchase,
@@ -35,6 +39,7 @@ interface ResponseBody {
     status: string;
     code: string;
     tickets?: unknown[];
+    channel?: string;
 }
 
 const bodyOf = (response: { body: unknown }) => response.body as ResponseBody;
@@ -44,6 +49,8 @@ describe('charge reconciliation', () => {
     let dataSource: DataSource;
     let gateway: MockPaymentGateway;
     let repository: PurchasesRepository;
+    let finalization: ChargeFinalizationService;
+    let expiry: ReservationExpiryService;
     let tripId: string;
     let chargesBefore = 0;
 
@@ -52,6 +59,8 @@ describe('charge reconciliation', () => {
         dataSource = await createTestDataSource();
         gateway = app.get<MockPaymentGateway>(PAYMENT_GATEWAY);
         repository = app.get(PurchasesRepository);
+        finalization = app.get(ChargeFinalizationService);
+        expiry = app.get(ReservationExpiryService);
     });
 
     beforeEach(async () => {
@@ -210,6 +219,125 @@ describe('charge reconciliation', () => {
 
             expect(lookup.status).toBe(200);
             expect(bodyOf(lookup).status).toBe('PENDING_PAYMENT');
+        });
+    });
+
+    describe('the finalization sweep', () => {
+        async function deferredPurchase(quantity = 1): Promise<string> {
+            failTicketIssuingOnce();
+            const response = await postPurchase(
+                app,
+                purchaseBody(tripId, { items: [{ tierCode: 'GENERAL', quantity }] }),
+            );
+            expect(response.status).toBe(202);
+            return bodyOf(response).folio;
+        }
+
+        it('confirms a charged purchase: tickets issued, seats moved from reserved to sold, visible to the web lookup', async () => {
+            const folio = await deferredPurchase(2);
+
+            expect(await finalization.finalizeCharged()).toBe(1);
+
+            const [stored] = await storedPurchases();
+            expect(stored).toMatchObject({ status: 'CONFIRMED', payment_result: 'SUCCEEDED', refund_required: false });
+            expect(await tierCounters(dataSource, tripId)).toEqual([
+                { code: 'GENERAL', reserved: 0, sold: 2 },
+                { code: 'PREFERRED', reserved: 0, sold: 0 },
+            ]);
+            expect(await countRows(dataSource, 'tickets')).toBe(2);
+            const lookup = await postLookup(app, { folio, email: BUYER_EMAIL });
+            expect(lookup.status).toBe(200);
+            expect(bodyOf(lookup)).toMatchObject({ status: 'CONFIRMED' });
+            expect(bodyOf(lookup).tickets).toHaveLength(2);
+            expect(chargesMade()).toBe(1);
+            expect(await finalization.finalizeCharged()).toBe(0);
+        });
+
+        it('logs the finalization with the purchase fields only', async () => {
+            const log = vi.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+            const folio = await deferredPurchase();
+
+            await finalization.finalizeCharged();
+
+            const entries = log.mock.calls.map((call) => call[0] as Record<string, unknown>);
+            const finalized = entries.find((entry) => entry.event === 'purchase.finalized');
+            expect(finalized).toMatchObject({ folio, channel: 'WEB' });
+            expect(finalized).toHaveProperty('purchaseId');
+            expect(JSON.stringify(finalized)).not.toMatch(/osmar|tok_success/i);
+        });
+
+        it('never expires a paid purchase, and confirms it even after expires_at', async () => {
+            await deferredPurchase();
+            await dataSource.query(`UPDATE purchases SET expires_at = now() - interval '1 hour'`);
+
+            expect(await expiry.expireStale(new Date())).toBe(0);
+
+            expect((await storedPurchases())[0].status).toBe('PENDING_PAYMENT');
+            expect((await tierCounters(dataSource, tripId))[0].reserved).toBe(1);
+            expect(await finalization.finalizeCharged()).toBe(1);
+            expect((await storedPurchases())[0].status).toBe('CONFIRMED');
+            expect((await tierCounters(dataSource, tripId))[0]).toMatchObject({ reserved: 0, sold: 1 });
+        });
+
+        it('finalizes a deferred point-of-sale sale for its cashier, unmasked', async () => {
+            await insertCashier(dataSource, { name: 'Ana', apiKey: POS_KEY });
+            failTicketIssuingOnce();
+            const response = await postPosPurchase(app, POS_KEY, purchaseBody(tripId));
+            expect(response.status).toBe(202);
+
+            expect(await finalization.finalizeCharged()).toBe(1);
+
+            const read = await getPosPurchase(app, POS_KEY, bodyOf(response).folio);
+            expect(read.status).toBe(200);
+            expect(bodyOf(read)).toMatchObject({ status: 'CONFIRMED', channel: 'POS' });
+            expect(bodyOf(read).tickets).toHaveLength(1);
+        });
+
+        it('confirms exactly once when two sweeps run at the same time', async () => {
+            await deferredPurchase(3);
+
+            const counts = await Promise.all([finalization.finalizeCharged(), finalization.finalizeCharged()]);
+
+            expect(counts.reduce((total, count) => total + count, 0)).toBe(1);
+            expect(await countRows(dataSource, 'tickets')).toBe(3);
+            expect((await tierCounters(dataSource, tripId))[0]).toMatchObject({ reserved: 0, sold: 3 });
+        });
+
+        it('isolates a failing purchase: the others are finalized and the failure is logged', async () => {
+            const poisoned = await deferredPurchase();
+            const good = await deferredPurchase();
+            const confirmation = app.get(PurchaseConfirmationService);
+            const original = confirmation.confirmInTransaction.bind(confirmation);
+            const poisonedRows: { id: string }[] = await dataSource.query(`SELECT id FROM purchases WHERE folio = $1`, [
+                poisoned,
+            ]);
+            const poisonedId = poisonedRows[0].id;
+            vi.spyOn(confirmation, 'confirmInTransaction').mockImplementation((manager, purchaseId, reference) => {
+                if (purchaseId === poisonedId) {
+                    return Promise.reject(Object.assign(new Error('SELECT broke'), { name: 'QueryFailedError' }));
+                }
+                return original(manager, purchaseId, reference);
+            });
+
+            expect(await finalization.finalizeCharged()).toBe(1);
+
+            const byFolio = new Map((await storedPurchases()).map((row) => [row.folio, row.status]));
+            expect(byFolio.get(good)).toBe('CONFIRMED');
+            expect(byFolio.get(poisoned)).toBe('PENDING_PAYMENT');
+            expect(await countRows(dataSource, 'tickets')).toBe(1);
+            const errors = vi
+                .mocked(Logger.prototype.error)
+                .mock.calls.map((call) => call[0] as Record<string, unknown>);
+            const failed = errors.find((entry) => entry.event === 'purchase.finalization_failed');
+            expect(failed).toMatchObject({ folio: poisoned, errorType: 'QueryFailedError' });
+            expect(JSON.stringify(failed)).not.toContain('SELECT');
+        });
+
+        it('ignores purchases that are not charged (UNKNOWN or no result)', async () => {
+            await postPurchase(app, purchaseBody(tripId, { payment: { token: 'tok_timeout' } }));
+
+            expect(await finalization.finalizeCharged()).toBe(0);
+            expect((await storedPurchases())[0].status).toBe('PENDING_PAYMENT');
         });
     });
 });
