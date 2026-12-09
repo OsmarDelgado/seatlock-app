@@ -8,7 +8,7 @@ import { Money } from './Money';
 import { Route } from './Route';
 import { StatusBadge } from './StatusBadge';
 
-/** One purchase as the API returns it (buyer already masked). Used by the result and lookup pages. */
+/** One purchase as the API returns it: masked buyer on the web channel, as stored on POS. Used by every result page. */
 export function PurchaseSummary({ purchase }: { purchase: Purchase }) {
     const tickets = purchase.tickets ?? [];
     const tierNames = new Map(purchase.items.map((item) => [item.tierCode, item.tierName]));

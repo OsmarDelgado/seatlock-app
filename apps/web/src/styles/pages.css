@@ -404,3 +404,72 @@ body:has(.summary) .site-footer {
 .copy-hint {
     font: var(--text-body-sm);
 }
+
+/* Cashier screen */
+.pos-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+}
+
+.pos-key {
+    align-self: flex-start;
+    width: min(100%, 32rem);
+}
+
+.pos-key .notice {
+    margin-top: var(--space-2);
+}
+
+.pos-key__form {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--space-2);
+    margin-top: var(--space-3);
+}
+
+.pos-key__form .field {
+    align-self: stretch;
+}
+
+.pos-trip {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+}
+
+.pos-trip__main {
+    min-width: 0;
+}
+
+.pos-trip__route {
+    font: var(--text-title-lg);
+}
+
+.pos-trip__side {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-1) var(--space-2);
+}
+
+.pos-trip__price {
+    font: var(--text-title-md);
+    font-variant-numeric: tabular-nums;
+}
+
+@media (min-width: 48em) {
+    .pos-trip {
+        flex-direction: row;
+        align-items: center;
+        justify-content: space-between;
+        padding-block: var(--space-2);
+    }
+
+    .pos-trip__side {
+        flex-wrap: nowrap;
+        gap: var(--space-3);
+    }
+}
