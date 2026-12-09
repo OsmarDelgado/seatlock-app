@@ -27,12 +27,12 @@ export function Field({ label, hint, error, children }: FieldProps) {
     return (
         <div className="field">
             <label htmlFor={id}>{label}</label>
+            {children({ id, 'aria-describedby': describedBy, 'aria-invalid': error === undefined ? undefined : true })}
             {hint !== undefined && (
                 <p id={hintId} className="field__hint">
                     {hint}
                 </p>
             )}
-            {children({ id, 'aria-describedby': describedBy, 'aria-invalid': error === undefined ? undefined : true })}
             {error !== undefined && (
                 <p id={errorId} className="field__error">
                     {error}

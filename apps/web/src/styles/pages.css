@@ -1,1 +1,125 @@
-/* Page-specific layout. */
+/* Page-specific layout, grouped by page. */
+
+/* Search */
+.form-row--search {
+    --form-columns: 1fr 1fr minmax(0, 12rem) auto;
+}
+
+.results-heading {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.trip-list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.trip-card {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+}
+
+.trip-card__main {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--space-1);
+}
+
+.trip-card__status {
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
+}
+
+.trip-card__status .icon {
+    width: 24px;
+    height: 24px;
+    color: var(--color-on-surface-muted);
+}
+
+.trip-card__route {
+    font: var(--text-headline-md);
+    letter-spacing: -0.25px;
+}
+
+.trip-card__side {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+}
+
+.trip-card__price {
+    display: flex;
+    flex-direction: column;
+    font-variant-numeric: tabular-nums;
+}
+
+.trip-card__from {
+    font: var(--text-title-lg);
+}
+
+.trip-card--unavailable .trip-card__route,
+.trip-card--unavailable .trip-card__from {
+    color: var(--color-on-surface-muted);
+}
+
+.trip-card--unavailable .button {
+    color: var(--color-on-surface-muted);
+    background: var(--color-surface-muted);
+}
+
+.skeleton--badge {
+    width: 96px;
+    height: 24px;
+}
+
+.skeleton--route {
+    width: min(100%, 280px);
+    height: 28px;
+}
+
+.skeleton--line {
+    width: min(100%, 180px);
+}
+
+.pagination {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    padding: var(--space-2);
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius);
+}
+
+.pagination__status {
+    color: var(--color-on-surface-muted);
+    text-align: center;
+}
+
+@media (min-width: 48em) {
+    .trip-card {
+        flex-direction: row;
+        align-items: center;
+        justify-content: space-between;
+        padding: var(--space-3);
+    }
+
+    .trip-card__side {
+        gap: var(--space-3);
+    }
+
+    .trip-card__price {
+        text-align: right;
+    }
+}

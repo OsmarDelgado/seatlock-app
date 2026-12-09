@@ -12,6 +12,12 @@
     padding: var(--space-2);
 }
 
+@media (min-width: 48em) {
+    .card {
+        padding: var(--space-3);
+    }
+}
+
 fieldset.card {
     min-width: 0;
     margin: 0;
