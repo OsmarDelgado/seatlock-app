@@ -438,3 +438,43 @@ legend {
     margin: 0.25rem 0 0;
     padding-left: 1.25rem;
 }
+
+.button--small {
+    padding: 0.2rem 0.7rem;
+    font-size: 0.875rem;
+    margin-left: 0.5rem;
+}
+
+.copy-hint {
+    margin-left: 0.5rem;
+    font-size: 0.875rem;
+}
+
+.badge--pending-payment {
+    background: #fff4d6;
+    color: #6b4a00;
+}
+
+.badge--payment-failed,
+.badge--expired {
+    background: var(--danger-bg);
+    color: var(--danger);
+}
+
+.lookup-form {
+    max-width: 28rem;
+}
+
+.lookup-form .button {
+    margin-top: 0.25rem;
+}
+
+.notice--info {
+    background: #e8f1fb;
+    color: var(--primary-dark);
+}
+
+.notice .button {
+    margin-top: 0.25rem;
+    margin-right: 0.5rem;
+}

@@ -21,7 +21,7 @@ const BY_CODE: Record<string, DescribedError> = {
         retryable: false,
     },
     PURCHASE_NOT_FOUND: {
-        message: 'We could not find a purchase with that folio and email. Check both and try again.',
+        message: "We couldn't find a purchase with that folio and email.",
         retryable: false,
     },
     PAYMENT_DECLINED: {

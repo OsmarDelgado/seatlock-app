@@ -1,56 +1,27 @@
+import { useState } from 'react';
 import { Link, useLocation } from 'react-router';
+import { ApiError, lookupPurchase } from '../api/client';
 import type { Purchase } from '../api/types';
 import { EmptyNotice } from '../components/EmptyNotice';
-import { Money } from '../components/Money';
+import { ErrorNotice } from '../components/ErrorNotice';
 import { PageHeading } from '../components/PageHeading';
-import { formatDeparture } from '../lib/format';
+import { PurchaseSummary } from '../components/PurchaseSummary';
+import { usePurchasePolling, type FinalPollOutcome } from '../hooks/use-purchase-polling';
+import { describeError } from '../lib/error-messages';
+import { MAX_POLL_CHECKS, settledOutcome } from '../purchases/poll-purchase';
+import { expiredReservationMessage, guidanceFor } from '../purchases/purchase-guidance';
 import { readResultState } from './purchase-result-state';
 
+const CHECK_LATER_MESSAGE = 'We are confirming your payment; check your folio later.';
+
 function ConfirmedPurchase({ purchase }: { purchase: Purchase }) {
-    const tickets = purchase.tickets ?? [];
     return (
         <>
             <PageHeading>Purchase confirmed</PageHeading>
             <p className="notice notice--success" role="status">
                 Your seats are booked. Keep your folio: you need it, with your email, to find this purchase later.
             </p>
-            <p className="folio">
-                Folio <strong>{purchase.folio}</strong>
-            </p>
-            <section aria-labelledby="trip-heading" className="card">
-                <h2 id="trip-heading">
-                    {purchase.trip.origin} to {purchase.trip.destination}
-                </h2>
-                <p>Departs {formatDeparture(purchase.trip.departureAt)}</p>
-                <ul className="line-list">
-                    {purchase.items.map((item) => (
-                        <li key={item.tierCode}>
-                            <span>
-                                {item.quantity} × {item.tierName}
-                            </span>
-                            <Money cents={item.subtotalCents} currency={purchase.currency} />
-                        </li>
-                    ))}
-                </ul>
-                <p className="total">
-                    Total <Money cents={purchase.totalCents} currency={purchase.currency} />
-                </p>
-                {purchase.buyer !== null && (
-                    <p className="muted">
-                        Buyer {purchase.buyer.name ?? ''} {purchase.buyer.email ?? ''}
-                    </p>
-                )}
-            </section>
-            <section aria-labelledby="tickets-heading" className="card">
-                <h2 id="tickets-heading">Tickets</h2>
-                <ul className="ticket-list">
-                    {tickets.map((ticket) => (
-                        <li key={ticket.code}>
-                            <code>{ticket.code}</code> <span className="muted">{ticket.tierCode}</span>
-                        </li>
-                    ))}
-                </ul>
-            </section>
+            <PurchaseSummary purchase={purchase} />
             <p>
                 <Link to="/">Book another trip</Link>
             </p>
@@ -58,27 +29,145 @@ function ConfirmedPurchase({ purchase }: { purchase: Purchase }) {
     );
 }
 
-function PendingPurchase({ folio }: { folio: string }) {
+function SettledPurchase({ purchase, heading }: { purchase: Purchase; heading: string }) {
+    const guidance = guidanceFor(purchase.status, purchase.folio);
     return (
         <>
-            <PageHeading>Confirming your payment</PageHeading>
-            <p className="notice" role="status">
-                We are confirming your payment. Your seats are held for a short time. Folio <strong>{folio}</strong>.
+            <PageHeading>{heading}</PageHeading>
+            <p className={`notice notice--${guidance.tone}`} role={guidance.tone === 'error' ? 'alert' : 'status'}>
+                {guidance.message}
             </p>
+            <PurchaseSummary purchase={purchase} />
             <p>
-                <Link to="/lookup">Find my purchase</Link>
+                <Link to="/">Search trips</Link>
             </p>
         </>
     );
 }
 
-function ExpiredPurchase({ folio }: { folio: string }) {
+interface CheckNowProps {
+    folio: string;
+    email: string;
+    onSettled: (outcome: FinalPollOutcome) => void;
+}
+
+/** One more lookup on demand, after the automatic polling has stopped. */
+function CheckNow({ folio, email, onSettled }: CheckNowProps) {
+    const [busy, setBusy] = useState(false);
+    const [stillPending, setStillPending] = useState(false);
+    const [failure, setFailure] = useState<unknown>(undefined);
+
+    const check = async () => {
+        setBusy(true);
+        setStillPending(false);
+        setFailure(undefined);
+        try {
+            const outcome = settledOutcome(await lookupPurchase({ folio, email }));
+            if (outcome === undefined || outcome.kind === 'aborted') {
+                setStillPending(true);
+            } else {
+                onSettled(outcome);
+            }
+        } catch (error) {
+            setFailure(error);
+        } finally {
+            setBusy(false);
+        }
+    };
+
+    return (
+        <>
+            <button
+                type="button"
+                className="button"
+                disabled={busy}
+                aria-busy={busy}
+                onClick={() => {
+                    void check();
+                }}
+            >
+                {busy ? 'Checking…' : 'Check now'}
+            </button>
+            <div aria-live="polite">
+                {stillPending && <p className="muted">Still confirming. Please check again in a moment.</p>}
+            </div>
+            {failure !== undefined && <ErrorNotice error={failure} />}
+        </>
+    );
+}
+
+function CheckLater({ folio, email, onSettled, rateLimitedCopy }: CheckNowProps & { rateLimitedCopy?: string }) {
+    return (
+        <>
+            <PageHeading>Payment still pending</PageHeading>
+            <div className="notice notice--info" role="status">
+                <p>{CHECK_LATER_MESSAGE}</p>
+                {rateLimitedCopy !== undefined && <p>{rateLimitedCopy}</p>}
+                <p>
+                    Folio <strong>{folio}</strong>
+                </p>
+                <CheckNow folio={folio} email={email} onSettled={onSettled} />
+            </div>
+            <p>
+                <Link to={`/lookup?folio=${encodeURIComponent(folio)}`}>Check this folio later</Link>
+            </p>
+        </>
+    );
+}
+
+function PendingPurchase({ purchase, email }: { purchase: Purchase; email: string }) {
+    const { state, settle } = usePurchasePolling(purchase.folio, email);
+
+    if (state.phase === 'polling') {
+        return (
+            <>
+                <PageHeading>Confirming your payment</PageHeading>
+                <p className="notice notice--info" role="status" aria-live="polite">
+                    Confirming your payment… check {state.check} of {MAX_POLL_CHECKS}
+                </p>
+                <p className="muted">
+                    Your seats are held while we wait for the payment provider. Folio <strong>{purchase.folio}</strong>.
+                </p>
+            </>
+        );
+    }
+
+    const { outcome } = state;
+    switch (outcome.kind) {
+        case 'confirmed':
+            return <ConfirmedPurchase purchase={outcome.purchase} />;
+        case 'failed':
+            return <SettledPurchase purchase={outcome.purchase} heading="Payment not completed" />;
+        case 'expired':
+            return <SettledPurchase purchase={outcome.purchase} heading="Reservation expired" />;
+        case 'rate-limited':
+            return (
+                <CheckLater
+                    folio={purchase.folio}
+                    email={email}
+                    onSettled={settle}
+                    rateLimitedCopy={
+                        describeError(
+                            new ApiError({
+                                status: 429,
+                                code: 'RATE_LIMITED',
+                                retryAfterSeconds: outcome.retryAfterSeconds,
+                            }),
+                        ).message
+                    }
+                />
+            );
+        case 'gave-up':
+            return <CheckLater folio={purchase.folio} email={email} onSettled={settle} />;
+    }
+}
+
+function ExpiredReservation({ folio }: { folio: string }) {
     return (
         <>
             <PageHeading>Reservation expired</PageHeading>
             <p className="notice notice--error" role="alert">
-                The reservation for folio <strong>{folio}</strong> expired before the payment was confirmed. If you were
-                charged, contact support with this folio.
+                {expiredReservationMessage(folio)}
             </p>
             <p>
                 <Link to="/">Search trips</Link>
@@ -95,15 +184,17 @@ export function PurchaseResultPage() {
         case 'confirmed':
             return <ConfirmedPurchase purchase={result.purchase} />;
         case 'pending':
-            return <PendingPurchase folio={result.purchase.folio} />;
+            return <PendingPurchase purchase={result.purchase} email={result.email} />;
         case 'expired':
-            return <ExpiredPurchase folio={result.folio} />;
+            return <ExpiredReservation folio={result.folio} />;
         case undefined:
             return (
                 <>
                     <PageHeading>No purchase to show</PageHeading>
                     <EmptyNotice>
-                        <p>Open this page right after a purchase, or find an earlier one with its folio.</p>
+                        <p>
+                            This page shows the purchase you just made. To see an earlier one, use its folio and email.
+                        </p>
                         <Link to="/lookup">Find my purchase</Link>
                     </EmptyNotice>
                 </>
