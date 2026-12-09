@@ -160,7 +160,7 @@ Purchase representation: `{ folio, status, channel, trip:{ id, origin, destinati
 | POS_KEY_REQUIRED / POS_KEY_INVALID | 401 |
 | CASHIER_INACTIVE | 403 |
 | TRIP_NOT_FOUND, TIER_NOT_FOUND, PURCHASE_NOT_FOUND | 404 |
-| PAYMENT_DECLINED (with `folio`, `status` extensions) | 402 |
+| PAYMENT_DECLINED (with `folio`, `purchaseStatus` extensions) | 402 |
 | TRIP_NOT_ON_SALE, INSUFFICIENT_CAPACITY, IDEMPOTENCY_KEY_IN_USE, PURCHASE_EXPIRED | 409 |
 | IDEMPOTENCY_KEY_REUSED | 422 |
 | RATE_LIMITED | 429 |
