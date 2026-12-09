@@ -485,7 +485,7 @@ global 100 per minute limit, like any other read. Page components have no DOM te
 
 ## ADR-020: Expiry job and small hardening fixes
 
-**Context.** Phase 8 closes the open risks: nothing called `expireStale()`, `page` had no upper bound, a bad
+**Context.** This change closes the open risks: nothing called `expireStale()`, `page` had no upper bound, a bad
 `BUSINESS_TIMEZONE` failed only at the first date search, nginx answered an oversized body with an HTML page, and CI jobs
 had no timeout while a newer push to `main` could cancel the run of the previous commit.
 
@@ -563,7 +563,7 @@ are fixed. A purchase confirmed after its `expires_at` shows a `confirmedAt` lat
 
 ## ADR-022: Lost acknowledgement, IANA time zones and production gating
 
-**Context.** Three review findings of Phase 8. (1) The late-charge branch of ADR-021 assumed that a failed guarded
+**Context.** Three review findings. (1) The late-charge branch of ADR-021 assumed that a failed guarded
 `UPDATE` meant the expiry job had released the seats, but it also fails when Transaction B did commit and only its
 acknowledgement was lost (a connection dropped after COMMIT). (2) `Intl.DateTimeFormat` accepts UTC offsets such as
 `+05:00`, which PostgreSQL reads with POSIX sign semantics (reversed). (3) The only payment gateway is a simulation and
