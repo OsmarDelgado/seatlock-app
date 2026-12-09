@@ -30,8 +30,15 @@ function toBoolean({ value }: { value: unknown }): unknown {
     return value;
 }
 
+/**
+ * `Intl.DateTimeFormat` accepts UTC offsets such as `+05:00`, but PostgreSQL reads an offset with POSIX sign
+ * semantics (reversed), so the date filter would silently shift. Only names are safe, and no IANA name starts
+ * with a sign or a digit.
+ */
+const UTC_OFFSET_PREFIX = /^[+\-\d]/;
+
 function isKnownTimeZone(value: unknown): boolean {
-    if (typeof value !== 'string' || value.trim() === '') {
+    if (typeof value !== 'string' || value.trim() === '' || UTC_OFFSET_PREFIX.test(value.trim())) {
         return false;
     }
     try {
@@ -42,7 +49,7 @@ function isKnownTimeZone(value: unknown): boolean {
     }
 }
 
-/** Fails startup on a time zone name the runtime cannot resolve, instead of failing on the first search. */
+/** Fails startup on a time zone the runtime cannot resolve or that is a UTC offset, instead of on the first search. */
 function IsTimeZone() {
     return (target: object, propertyName: string): void => {
         registerDecorator({
@@ -51,7 +58,8 @@ function IsTimeZone() {
             propertyName,
             validator: {
                 validate: isKnownTimeZone,
-                defaultMessage: () => `${propertyName} must be a valid IANA time zone name`,
+                defaultMessage: () =>
+                    `${propertyName} must be an IANA time zone name such as America/Mexico_City, not a UTC offset`,
             },
         });
     };

@@ -35,13 +35,22 @@ describe('validateEnv', () => {
         expect(() => validateEnv({ ...requiredVars, JOBS_ENABLED: 'yes' })).toThrow(/JOBS_ENABLED/);
     });
 
-    it.each(['America/Mexico_City', 'UTC', 'america/mexico_city'])('accepts the time zone %s', (zone) => {
+    it.each(['America/Mexico_City', 'UTC', 'america/mexico_city', 'Etc/GMT+5'])('accepts the time zone %s', (zone) => {
         expect(validateEnv({ ...requiredVars, BUSINESS_TIMEZONE: zone }).BUSINESS_TIMEZONE).toBe(zone);
     });
 
     it.each(['Mars/Olympus_Mons', 'Mexico City', 'not a zone'])('rejects the unknown time zone %s', (zone) => {
         expect(() => validateEnv({ ...requiredVars, BUSINESS_TIMEZONE: zone })).toThrow(/BUSINESS_TIMEZONE/);
     });
+
+    it.each(['+05:00', '-06:00', '+0530', '5', '0'])(
+        'rejects the UTC offset %s, which PostgreSQL reads reversed',
+        (zone) => {
+            expect(() => validateEnv({ ...requiredVars, BUSINESS_TIMEZONE: zone })).toThrow(
+                /BUSINESS_TIMEZONE.*IANA.*America\/Mexico_City/,
+            );
+        },
+    );
 
     it('leaves SEED_POS_API_KEY optional for the API', () => {
         expect(validateEnv(requiredVars).SEED_POS_API_KEY).toBeUndefined();
