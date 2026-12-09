@@ -1,8 +1,3 @@
-export interface HealthResponse {
-    status: 'ok' | 'error';
-    db: 'up' | 'down';
-}
-
 export type TripStatus = 'SCHEDULED' | 'CANCELLED';
 
 export interface TripSummary {

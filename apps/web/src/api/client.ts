@@ -1,7 +1,6 @@
 import type {
     CreatePurchaseBody,
     CreatePurchaseResult,
-    HealthResponse,
     LookupPurchaseBody,
     ProblemDetails,
     Purchase,
@@ -123,10 +122,6 @@ function toQueryString(params: Record<string, string | number | undefined>): str
     }
     const text = query.toString();
     return text === '' ? '' : `?${text}`;
-}
-
-export function getHealth(signal?: AbortSignal): Promise<HealthResponse> {
-    return requestJson<HealthResponse>('/health', { signal });
 }
 
 export function getTrips(params: TripSearchParams, signal?: AbortSignal): Promise<TripSearchPage> {

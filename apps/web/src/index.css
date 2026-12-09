@@ -281,3 +281,68 @@ input[aria-invalid='true'] {
         scroll-behavior: auto !important;
     }
 }
+
+.search-form {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+    gap: 0 1rem;
+    align-items: end;
+}
+
+.search-form__submit {
+    margin-bottom: 1rem;
+}
+
+.trip-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+}
+
+.trip-card {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0.5rem 1.5rem;
+}
+
+.trip-card p {
+    margin: 0;
+}
+
+.trip-card__route {
+    margin: 0 0 0.25rem;
+}
+
+.trip-card__side {
+    text-align: right;
+}
+
+.badge {
+    display: inline-block;
+    margin-top: 0.25rem;
+    padding: 0.1rem 0.6rem;
+    border-radius: 999px;
+    background: var(--success-bg);
+    color: var(--success);
+    font-size: 0.875rem;
+    font-weight: 600;
+}
+
+.badge--muted {
+    background: #e4e7eb;
+    color: var(--muted);
+}
+
+.pagination {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    margin-top: 1.5rem;
+}
+
+.button--disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
