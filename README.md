@@ -13,8 +13,9 @@ Three guarantees drive the design:
 | Never lock inventory forever | Reservations carry an `expires_at` and `ReservationExpiryService.expireStale()` releases them. **The scheduler that calls it is not built yet** (see below).             | [Reservation expiry](#reservation-expiry) and [Limitations](#known-limitations-and-risks) |
 
 > **Current status.** The web channel is complete: search, purchase, lookup by folio, and a React client. The
-> point-of-sale (POS) API is available (`POST /pos/purchases`, `GET /pos/purchases/:folio`). The cashier screen
-> (`/pos`) and the scheduled expiry job are not built; they are described only under [Roadmap](#roadmap).
+> point-of-sale (POS) channel is complete too: the API (`POST /pos/purchases`, `GET /pos/purchases/:folio`) and the
+> cashier screen at `/pos`. The scheduled expiry job is not built; it is described only under
+> [Roadmap](#roadmap).
 
 ## Contents
 
@@ -73,6 +74,22 @@ The web app flow:
 3. **Result** (`/purchases/result`): folio and ticket codes. A slow payment shows "pending" and the page polls
    every 5 seconds, up to 30 seconds.
 4. **Lookup** (`/lookup`): find a purchase later with its folio and the buyer email.
+
+The cashier flow (`/pos`) is one page with four steps. It is not linked from the public pages: cashiers open the
+address directly.
+
+1. **Cashier key**: enter the key and choose Continue (the development key is `dev-pos-key-change-me-0001`, the
+   `SEED_POS_API_KEY` default in `docker-compose.yml`; local use only). The key is checked without a dedicated
+   endpoint: the screen reads a folio that cannot exist (`GET /api/pos/purchases/SLK-0000-0000-0000`), where a 404 means
+   the key works and a 401 or 403 means it does not. It lives only in the memory of the tab: reloading the page or
+   choosing Sign out clears it, and it is never written to storage, a URL or a log.
+2. **Find a trip**: search by origin, destination and date, then choose Sell on a trip.
+3. **Sell**: pick quantities per tier, optionally record the buyer (name and email together, or both empty for an
+   anonymous sale) and choose the sandbox payment outcome. Retrying the same sale reuses its `Idempotency-Key`;
+   changing anything creates a new one.
+4. **Result**: a confirmed sale shows the folio, the ticket codes and the unmasked buyer. A slow payment (202) is
+   polled at the `Location` the API returned, every 5 seconds for up to 30 seconds, with a Check now button if it
+   is still pending. New sale keeps the key; Sign out clears everything.
 
 Useful commands:
 
@@ -272,21 +289,21 @@ development the Vite dev server plays the role of nginx.
 
 ### Repository layout
 
-| Path                             | Contents                                                                                |
-| -------------------------------- | --------------------------------------------------------------------------------------- |
-| `apps/api/src/trips/`            | Trip search, detail and availability (controller, service, repository, DTOs, entities)  |
-| `apps/api/src/purchases/`        | Purchase creation, idempotency, lookup, pricing, inventory, reservation expiry          |
-| `apps/api/src/payments/`         | `PaymentGateway` port and the mock implementation                                       |
-| `apps/api/src/common/`           | `DomainError`, problem+json filter, request id, structured log events, code generator   |
-| `apps/api/src/config/`           | Environment validation (fail fast at startup)                                           |
-| `apps/api/src/database/`         | Handwritten SQL migrations, the development seed and their runners                      |
-| `apps/api/src/health/`           | `GET /api/health`                                                                       |
-| `apps/api/test/`                 | End-to-end suites and their helpers                                                     |
-| `apps/web/src/`                  | React client: `pages/`, `components/`, `checkout/`, `hooks/`, `api/`, `lib/`, `styles/` |
-| `apps/web/nginx.conf`            | nginx: SPA fallback, `/api/` proxy, security headers                                    |
-| `docs/decisions.md`              | Architecture decision records                                                           |
-| `docker-compose.yml`, `.dev.yml` | Full stack; development override that publishes PostgreSQL on `127.0.0.1:5432`          |
-| `.github/workflows/ci.yml`       | Continuous integration                                                                  |
+| Path                             | Contents                                                                                        |
+| -------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `apps/api/src/trips/`            | Trip search, detail and availability (controller, service, repository, DTOs, entities)          |
+| `apps/api/src/purchases/`        | Purchase creation, idempotency, lookup, pricing, inventory, reservation expiry                  |
+| `apps/api/src/payments/`         | `PaymentGateway` port and the mock implementation                                               |
+| `apps/api/src/common/`           | `DomainError`, problem+json filter, request id, structured log events, code generator           |
+| `apps/api/src/config/`           | Environment validation (fail fast at startup)                                                   |
+| `apps/api/src/database/`         | Handwritten SQL migrations, the development seed and their runners                              |
+| `apps/api/src/health/`           | `GET /api/health`                                                                               |
+| `apps/api/test/`                 | End-to-end suites and their helpers                                                             |
+| `apps/web/src/`                  | React client: `pages/`, `components/`, `checkout/`, `pos/`, `hooks/`, `api/`, `lib/`, `styles/` |
+| `apps/web/nginx.conf`            | nginx: SPA fallback, `/api/` proxy, security headers                                            |
+| `docs/decisions.md`              | Architecture decision records                                                                   |
+| `docker-compose.yml`, `.dev.yml` | Full stack; development override that publishes PostgreSQL on `127.0.0.1:5432`                  |
+| `.github/workflows/ci.yml`       | Continuous integration                                                                          |
 
 ### Layering rules
 
@@ -673,6 +690,7 @@ Full text in [`docs/decisions.md`](docs/decisions.md).
 | [016](docs/decisions.md#adr-016-web-frontend-decisions)                                          | Sandbox payment choice; key per attempt; 5 s polling; no PII persistence           |
 | [017](docs/decisions.md#adr-017-web-redesign)                                                    | Design tokens, CSP-safe styling, accessibility kept                                |
 | [018](docs/decisions.md#adr-018-point-of-sale-channel)                                           | One purchase flow per seller; per-cashier keys; cashier reads only their own sales |
+| [019](docs/decisions.md#adr-019-cashier-screen)                                                  | Key in memory only; verified through a folio that cannot exist; `Location` polled  |
 
 ## Assumptions and edge cases
 
@@ -732,6 +750,7 @@ requests only), `format`, `lint`, `typecheck`, `test` and `test-e2e` (against a 
 | POS access     | `X-POS-Key` is stored as a SHA-256 digest and never logged or echoed; a cashier reads only their own sales   |
 | Rate limiting  | Per client IP; nginx overwrites `X-Forwarded-For` with the real peer address                                 |
 | Buyer data     | Masked in responses; the web client never stores the email in a URL, `localStorage` or `sessionStorage`      |
+| Cashier key    | The `/pos` screen keeps it in memory only, sends it in the `X-POS-Key` header and never shows or logs it     |
 | Secrets        | None committed; `.env` is git-ignored and `.env.example` holds local-only values                             |
 | SQL            | Every value is a bound parameter; only constant, allow-listed fragments are ever interpolated                |
 
@@ -747,6 +766,8 @@ Read this before deploying anywhere beyond a local machine.
 | The mock gateway is bound unconditionally, and any unknown token is declined                   | A production deployment could not take real payments; nothing blocks starting it that way                                   | Select the gateway by environment; refuse the mock in production    |
 | The `migrate` service seeds the development data, including a cashier with a known default key | A production-like stack ships demo trips and a default key                                                                  | Skip the seed in production; require a real key                     |
 | POS keys are a single SHA-256 digest of a high-entropy key, not a slow hash                    | Safe only while keys are long and random; a short or guessable key could be recovered from a database leak                  | Generate keys server-side, or move to a keyed or slow hash          |
+| The POS purchase throttle (20 per minute) is keyed by client IP                                | Cashiers sharing one NAT address share one budget, so a busy counter can be answered 429 while others are idle              | Key the limit by cashier instead of by IP                           |
+| A client that follows `Location` after a 202 cannot see a stuck `PENDING_PAYMENT` settle       | Until the expiry scheduler exists the status never changes; the web and cashier screens stop polling after 30 s             | Build the scheduler; keep the bounded polling                       |
 | Failed `X-POS-Key` attempts are limited only by the global 100 per minute per IP               | Online guessing is slowed, not locked out; there is no per-key backoff or alerting                                          | Per-IP failure counters and alerts                                  |
 | The mock gateway remembers idempotency keys in memory                                          | A restart forgets them; only matters for the mock                                                                           | Not needed once a real provider is used                             |
 | Seed dates are relative to the first run (`ON CONFLICT DO NOTHING`)                            | On an old volume the seeded trips eventually depart in the past                                                             | `docker compose down -v` to refresh                                 |
@@ -763,16 +784,15 @@ Read this before deploying anywhere beyond a local machine.
 
 Planned, in rough order. None of this exists yet.
 
-| Item                      | Notes                                                                                                                                                 |
-| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Scheduled expiry          | `ReservationExpiryJob` every 60 seconds calling `expireStale()`, switchable with `JOBS_ENABLED`; closes the first risk above                          |
-| Cashier screen (`/pos`)   | Web screen for cashiers on top of the POS API: key kept in memory, trip search, quantities, optional buyer, sandbox payment and polling of `Location` |
-| Production hardening      | Gate the mock gateway and the development seed by environment, review proxy trust, keep Swagger off in production (already so)                        |
-| UUIDv7 primary keys       | Native `uuidv7()` needs PostgreSQL 18; on 17, generate in the application. Replace `@IsUUID('4')` with a version-agnostic check                       |
-| Safer lookup              | One-time code or magic link instead of folio plus email                                                                                               |
-| Confirmation email        | Sent from a transactional outbox so a purchase and its notification cannot diverge                                                                    |
-| Refund and reconciliation | Process `refund_required` purchases and reconcile unknown payments with the provider                                                                  |
-| OpenAPI export            | Publish the Swagger document as a build artifact                                                                                                      |
+| Item                      | Notes                                                                                                                           |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| Scheduled expiry          | `ReservationExpiryJob` every 60 seconds calling `expireStale()`, switchable with `JOBS_ENABLED`; closes the first risk above    |
+| Production hardening      | Gate the mock gateway and the development seed by environment, review proxy trust, keep Swagger off in production (already so)  |
+| UUIDv7 primary keys       | Native `uuidv7()` needs PostgreSQL 18; on 17, generate in the application. Replace `@IsUUID('4')` with a version-agnostic check |
+| Safer lookup              | One-time code or magic link instead of folio plus email                                                                         |
+| Confirmation email        | Sent from a transactional outbox so a purchase and its notification cannot diverge                                              |
+| Refund and reconciliation | Process `refund_required` purchases and reconcile unknown payments with the provider                                            |
+| OpenAPI export            | Publish the Swagger document as a build artifact                                                                                |
 
 ## Contributing
 

@@ -447,3 +447,38 @@ to claim another channel, another cashier or another price.
 **Consequences.** Adding a channel is a new seller variant and a controller, not a second purchase flow. A cashier who
 needs to see a sale made by a colleague cannot: that is deliberate until there is a supervisor role. The POS
 `Location` hard-codes the `/api` global prefix in `purchases.constants.ts`.
+
+## ADR-019: Cashier screen
+
+**Context.** Cashiers sell through `/pos`, a screen on top of the POS API (ADR-018). It needs the cashier key, which is
+a credential, in a browser that may be shared at a counter, and it should reuse the customer pages rather than fork them.
+
+**Decision.**
+
+- **Key in memory only.** The key lives in the state of one reducer (`pos-session.ts`) and is passed as a prop to the
+  steps that call the API. It is never written to `localStorage`, `sessionStorage`, a cookie, the URL, router state or a
+  log, and is never shown again after it is typed (`type="password"`, `autocomplete="off"`). Signing out, or the API
+  refusing the key during a sale, drops it together with the whole sale state. The client puts it only in the
+  `X-POS-Key` header and builds no error message from it.
+- **Verified without a new endpoint.** The screen reads `GET /api/pos/purchases/SLK-0000-0000-0000`, a well-formed folio
+  (`0` is in the Crockford alphabet) that cannot exist. A 404 `PURCHASE_NOT_FOUND` means the guard accepted the key; 401
+  `POS_KEY_REQUIRED` and `POS_KEY_INVALID` and 403 `CASHIER_INACTIVE` mean it did not; a 429, a 5xx or no network leaves
+  it unverified and offers a retry. Adding an endpoint only to say "this key works" would widen the API for the
+  screen's convenience.
+- **Not linked from the public pages.** `/pos` is a route of the same SPA, absent from the navigation and the footer.
+  This is not access control: the key is. It only keeps customers from landing on a screen that asks for a credential.
+- **Reuse over copies.** The polling policy (every 5 s, at most 6 reads) now reads any purchase and rethrows a rejected
+  key instead of skipping the tick; error classification and the one retry on `IDEMPOTENCY_KEY_IN_USE` are shared with
+  the checkout; the idempotency fingerprint treats an absent buyer as `null`, as the API hashes it. The tier picker,
+  payment choice, order summary, trip header and the manual "Check now" were extracted from the public pages and are
+  used by both.
+- **Polling the `Location`.** After a 202 the screen reads the path of the `Location` header. It follows it only when it
+  is the POS purchases path of this API (no host, dots, query or fragment); otherwise it falls back to
+  `/api/pos/purchases/{folio}`, so the key is never sent anywhere the API did not name. A 401 or 403 while polling
+  returns the cashier to the key step; a 404 or a transient error skips the tick, as on the web.
+- **Buyer rule.** Name and email are both required or both empty. An anonymous sale sends no `buyer` member.
+
+**Consequences.** Reloading the page signs the cashier out; that is the price of never persisting the key. A key that is
+revoked mid-sale is discovered on the next request, and the sale form is lost with it (a confirmed or pending sale is
+not: the API still has it and replays it for the same `Idempotency-Key`). The verification request counts against the
+global 100 per minute limit, like any other read. Page components have no DOM tests (ADR-016); the pure modules do.
