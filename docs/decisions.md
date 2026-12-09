@@ -560,3 +560,49 @@ replays answered `IDEMPOTENCY_KEY_IN_USE`, and the expiry job would later expire
 stays reserved until then. A purchase that fails to finalize every time keeps its seats and is retried on every tick;
 because the sweep takes the oldest first, a backlog of more than 100 such purchases could starve later ones until they
 are fixed. A purchase confirmed after its `expires_at` shows a `confirmedAt` later than its `expiresAt`.
+
+## ADR-022: Lost acknowledgement, IANA time zones and production gating
+
+**Context.** Three review findings of Phase 8. (1) The late-charge branch of ADR-021 assumed that a failed guarded
+`UPDATE` meant the expiry job had released the seats, but it also fails when Transaction B did commit and only its
+acknowledgement was lost (a connection dropped after COMMIT). (2) `Intl.DateTimeFormat` accepts UTC offsets such as
+`+05:00`, which PostgreSQL reads with POSIX sign semantics (reversed). (3) The only payment gateway is a simulation and
+the seed creates a cashier with a known key, and both ran in any environment without a word.
+
+**Decision.**
+
+- **Reload, then branch.** When recording the charge matches no `PENDING_PAYMENT` row, the purchase is read back and its
+  real status decides:
+
+  | Status found      | Meaning                                               | Answer                                       |
+  | ----------------- | ----------------------------------------------------- | -------------------------------------------- |
+  | `CONFIRMED`       | Transaction B committed, the acknowledgement was lost | 201 with tickets, `purchase.confirmed`       |
+  | `PENDING_PAYMENT` | Another writer already recorded the payment           | 202, the finalization sweep completes it     |
+  | `EXPIRED`         | The expiry job released the seats first (late charge) | 409 `PURCHASE_EXPIRED`, `refund_required`    |
+  | `PAYMENT_FAILED`  | Cannot hold a successful charge: an inconsistency     | Same as `EXPIRED`: refund flag, warning, 409 |
+
+  A paid purchase in a state that cannot be confirmed is flagged for refund and logged instead of ignored or answered
+  with a 500 that invites a retry; the customer is never told "confirmed" without tickets. `PURCHASE_EXPIRED` is reused
+  for the inconsistency because the client action is the same (the sale did not complete, the folio identifies it); the
+  `purchase.refund_required` event carries the evidence. The 201 of the first branch is the answer the request would have
+  had without the connection drop, so tickets are issued once, counters move once and the gateway is charged once.
+
+- **IANA names only.** `BUSINESS_TIMEZONE` is rejected when it starts with `+`, `-` or a digit, the shapes of an offset.
+  No IANA name starts with one of them, and `UTC` and `Etc/GMT+5` stay valid. The message tells the operator to use a name
+  such as `America/Mexico_City`.
+- **`ALLOW_MOCK_PAYMENTS` (default `false`).** The `PAYMENT_GATEWAY` provider is built by a factory that runs the pure
+  `assertMockPaymentsAllowed` on the validated configuration, so with `NODE_ENV=production` the application fails to
+  initialise unless the flag is `true`. Outside production the mock is always allowed. The port and the token are
+  untouched; a real gateway would replace the factory. The message names the variable and holds no secret.
+- **`SEED_DEVELOPMENT_DATA` (default `false`).** `run-seed.ts` logs `seed.skipped` and exits successfully unless it is
+  `true`, and logs the warning `seed.development_data_in_production` (no key material) when it runs with
+  `NODE_ENV=production`. The function-level seed used by the tests is unchanged. The decision is a pure function
+  (`decideSeedRun`).
+- **Compose defaults.** `docker-compose.yml` sets both flags to `true` (`migrate` gets the seed flag, `api` the payment
+  flag), each commented as a local-demo default, so `docker compose up --build` still needs no manual step. The stack
+  runs with `NODE_ENV=production`, so the demo logs the seed warning on purpose.
+
+**Consequences.** The flags stop an accidental production start with simulated payments or demo data; they do not make
+the mock safe: with `ALLOW_MOCK_PAYMENTS=true` the API takes simulated payments, and there is still no real payment
+provider. A deployment that keeps the compose defaults is the residual risk, now announced by a log line. Existing
+`.env` files and deployments that relied on the old implicit seed must set `SEED_DEVELOPMENT_DATA=true`.

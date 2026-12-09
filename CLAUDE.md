@@ -236,7 +236,9 @@ charge counter for tests. `PurchasesService` depends only on the port, never on 
 Variables (validated at startup, with defaults in `.env.example`):
 `RESERVATION_TTL_SECONDS=600`, `SALES_CUTOFF_MINUTES=30`, `MAX_TICKETS_PER_PURCHASE=10`,
 `MAX_ITEMS_PER_PURCHASE=5`, `PAYMENT_TIMEOUT_MS=5000`, `DEFAULT_CURRENCY=MXN`, `DB_POOL_MAX=20`,
-`JOBS_ENABLED=true`, `THROTTLE_ENABLED=true`, `BUSINESS_TIMEZONE=America/Mexico_City`.
+`JOBS_ENABLED=true`, `THROTTLE_ENABLED=true`, `BUSINESS_TIMEZONE=America/Mexico_City` (an IANA name, never a UTC offset),
+`ALLOW_MOCK_PAYMENTS=false` (with `NODE_ENV=production` the API refuses to start unless it is `true`),
+`SEED_DEVELOPMENT_DATA=false` (the seed script does nothing unless it is `true`).
 
 - Sum of quantities per purchase ≤ `MAX_TICKETS_PER_PURCHASE` (validated in the service). No repeated `tierCode` in `items` (400).
 - Search by `date`: local Mexico day →
@@ -349,7 +351,7 @@ Idempotent (`ON CONFLICT DO NOTHING`, fixed UUIDs). **Dates relative to `now()`*
 the past whenever it runs. Include: 3 routes, ~6 trips with 2 tiers (`GENERAL`, `PREFERRED`);
 one tier with capacity 2 (sold-out scenario); one trip inside the sales cutoff (`TRIP_NOT_ON_SALE` scenario);
 one `CANCELLED` trip; a development cashier whose plaintext API key comes from `SEED_POS_API_KEY` (dev value in
-`.env.example`, clearly marked).
+`.env.example`, clearly marked). The seed script runs only when `SEED_DEVELOPMENT_DATA=true`.
 
 ## 12. Tests
 
