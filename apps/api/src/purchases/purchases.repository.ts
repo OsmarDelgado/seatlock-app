@@ -121,9 +121,10 @@ const SELECT_PURCHASE = `
     JOIN trips t ON t.id = p.trip_id
 `;
 
-/** The only two ways to look a purchase up; the fragments are constants, the values are bound parameters. */
+/** The only three ways to look a purchase up; the fragments are constants, the values are bound parameters. */
 const WHERE_ID = `WHERE p.id = $1`;
 const WHERE_IDEMPOTENCY = `WHERE p.idempotency_scope = $1 AND p.idempotency_key = $2`;
+const WHERE_FOLIO_AND_EMAIL = `WHERE p.folio = $1 AND p.buyer_email = $2`;
 
 function isFolioCollision(error: unknown): boolean {
     if (!(error instanceof QueryFailedError)) {
@@ -303,6 +304,11 @@ export class PurchasesRepository {
 
     async findByIdempotencyKey(scope: string, key: string): Promise<PurchaseRecord | null> {
         return this.load(`${SELECT_PURCHASE} ${WHERE_IDEMPOTENCY}`, [scope, key]);
+    }
+
+    /** Both values must already be normalized; a purchase without a buyer email never matches. */
+    async findByFolioAndEmail(folio: string, email: string): Promise<PurchaseRecord | null> {
+        return this.load(`${SELECT_PURCHASE} ${WHERE_FOLIO_AND_EMAIL}`, [folio, email]);
     }
 
     private async load(sql: string, params: string[]): Promise<PurchaseRecord | null> {

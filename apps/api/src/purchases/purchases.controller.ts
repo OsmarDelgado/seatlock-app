@@ -1,10 +1,11 @@
-import { Body, Controller, Post } from '@nestjs/common';
+import { Body, Controller, HttpCode, HttpStatus, Post } from '@nestjs/common';
 import {
     ApiAcceptedResponse,
     ApiBadRequestResponse,
     ApiCreatedResponse,
     ApiHeader,
     ApiNotFoundResponse,
+    ApiOkResponse,
     ApiPaymentRequiredResponse,
     ApiTags,
 } from '@nestjs/swagger';
@@ -13,7 +14,9 @@ import { RequestId } from '../common/request-id.decorator.js';
 import { CreatePurchaseBody } from './dto/create-purchase.body.js';
 import { IdempotencyKey } from './idempotency-key.decorator.js';
 import { toHttpResponse } from './purchase-outcome.js';
-import { CREATE_PURCHASE_THROTTLE, IDEMPOTENCY_KEY_HEADER } from './purchases.constants.js';
+import type { PurchaseRepresentation } from './purchase-representation.js';
+import { LookupPurchaseBody } from './dto/lookup-purchase.body.js';
+import { CREATE_PURCHASE_THROTTLE, IDEMPOTENCY_KEY_HEADER, LOOKUP_PURCHASE_THROTTLE } from './purchases.constants.js';
 import { PurchasesService } from './purchases.service.js';
 
 @ApiTags('purchases')
@@ -43,5 +46,15 @@ export class PurchasesController {
             paymentToken: body.payment.token,
         });
         return toHttpResponse(outcome);
+    }
+
+    @Post('lookup')
+    @HttpCode(HttpStatus.OK)
+    @Throttle({ default: LOOKUP_PURCHASE_THROTTLE })
+    @ApiOkResponse({ description: 'The purchase in its current state, with the buyer masked.' })
+    @ApiBadRequestResponse({ description: 'VALIDATION_ERROR' })
+    @ApiNotFoundResponse({ description: 'PURCHASE_NOT_FOUND: unknown folio or a different email.' })
+    lookup(@Body() body: LookupPurchaseBody, @RequestId() requestId: string): Promise<PurchaseRepresentation> {
+        return this.purchasesService.lookup({ requestId, folio: body.folio, email: body.email });
     }
 }

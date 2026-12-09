@@ -13,9 +13,11 @@ export const MAX_FOLIO_ATTEMPTS = 3;
 export const MAX_TICKET_CODE_ATTEMPTS = 3;
 
 export const CREATE_PURCHASE_THROTTLE = { limit: 20, ttl: 60_000 } as const;
+export const LOOKUP_PURCHASE_THROTTLE = { limit: 10, ttl: 60_000 } as const;
 
 export const FieldMaxLength = {
     tierCode: 20,
+    folio: 32,
     buyerName: 120,
     buyerEmail: 254,
     paymentToken: 128,

@@ -16,6 +16,7 @@ export const LogEvent = {
     PurchaseRefundRequired: 'purchase.refund_required',
     PurchaseReplayed: 'purchase.replayed',
     PurchaseFolioCollision: 'purchase.folio_collision',
+    PurchaseLookup: 'purchase.lookup',
 } as const;
 
 export type LogEvent = (typeof LogEvent)[keyof typeof LogEvent];

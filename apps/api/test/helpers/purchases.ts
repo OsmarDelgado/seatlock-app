@@ -44,3 +44,9 @@ export async function countRows(dataSource: DataSource, table: 'purchases' | 'pu
     const rows: { total: number }[] = await dataSource.query(`SELECT count(*)::int AS total FROM ${table}`);
     return rows[0].total;
 }
+
+export function postLookup(app: NestNodeApplication, body: unknown): request.Test {
+    return request(app.getHttpServer())
+        .post('/api/purchases/lookup')
+        .send(body as object);
+}

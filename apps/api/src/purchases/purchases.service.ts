@@ -15,10 +15,11 @@ import { isSalesOpen } from '../trips/sales-window.js';
 import { PurchaseStatus, SalesChannel } from './entities/purchase.entity.js';
 import { InventoryRepository, type TierRef } from './inventory.repository.js';
 import { computeRequestHash } from './idempotency.js';
+import { normalizeLookupEmail, normalizeLookupFolio } from './purchase-lookup.js';
 import { PricingService } from './pricing.service.js';
 import { type PurchaseOutcome } from './purchase-outcome.js';
 import { assertPurchaseLimits } from './purchase-limits.js';
-import { toPurchaseRepresentation } from './purchase-representation.js';
+import { type PurchaseRepresentation, toPurchaseRepresentation } from './purchase-representation.js';
 import {
     IDEMPOTENT_REPLAYED_HEADER,
     IN_USE_RETRY_AFTER_SECONDS,
@@ -38,6 +39,12 @@ export interface CreatePurchaseCommand {
     items: { tierCode: string; quantity: number }[];
     buyer: { name: string; email: string };
     paymentToken: string;
+}
+
+export interface LookupPurchaseCommand {
+    requestId: string;
+    folio: string;
+    email: string;
 }
 
 /** The purchase created by Transaction A, waiting for its charge. */
@@ -91,6 +98,20 @@ export class PurchasesService {
         const context: LogContext = { requestId: command.requestId, purchaseId: reserved.id, folio: reserved.folio };
         const outcome = await this.charge(reserved, command.paymentToken);
         return this.settle(reserved, outcome, context);
+    }
+
+    /**
+     * Finds a web purchase by folio and buyer email. An unknown folio and a wrong email are the same 404, so
+     * the endpoint cannot be used to learn which folios exist.
+     */
+    async lookup(command: LookupPurchaseCommand): Promise<PurchaseRepresentation> {
+        const folio = normalizeLookupFolio(command.folio);
+        const record = await this.purchases.findByFolioAndEmail(folio, normalizeLookupEmail(command.email));
+        if (record === null) {
+            throw new DomainError(ErrorCode.PurchaseNotFound, 'The purchase was not found.');
+        }
+        this.logger.log({ event: LogEvent.PurchaseLookup, requestId: command.requestId, folio: record.folio });
+        return toPurchaseRepresentation(record);
     }
 
     // ---- Transaction A -------------------------------------------------------------------------------
