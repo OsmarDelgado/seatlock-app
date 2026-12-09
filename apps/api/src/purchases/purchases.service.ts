@@ -16,6 +16,7 @@ import { PurchaseStatus, SalesChannel } from './entities/purchase.entity.js';
 import { InventoryRepository, type TierRef } from './inventory.repository.js';
 import { computeRequestHash, normalizeEmail } from './idempotency.js';
 import { normalizeLookupEmail, normalizeLookupFolio } from './purchase-lookup.js';
+import { PurchaseConfirmationService } from './purchase-confirmation.service.js';
 import { PricingService } from './pricing.service.js';
 import { type PurchaseOutcome } from './purchase-outcome.js';
 import { assertPurchaseLimits } from './purchase-limits.js';
@@ -32,10 +33,9 @@ import {
     IDEMPOTENT_REPLAYED_HEADER,
     IN_USE_RETRY_AFTER_SECONDS,
     MAX_FOLIO_ATTEMPTS,
-    MAX_TICKET_CODE_ATTEMPTS,
     RETRY_AFTER_HEADER,
 } from './purchases.constants.js';
-import { PurchasesRepository, type PurchaseItemToSettle, type PurchaseRecord } from './purchases.repository.js';
+import { PurchasesRepository, type PurchaseRecord } from './purchases.repository.js';
 import { withTimeout } from './with-timeout.js';
 
 export interface Buyer {
@@ -98,6 +98,7 @@ export class PurchasesService {
         private readonly inventory: InventoryRepository,
         private readonly pricing: PricingService,
         private readonly codes: CodeGenerator,
+        private readonly confirmation: PurchaseConfirmationService,
         @Inject(PAYMENT_GATEWAY) private readonly gateway: PaymentGateway,
     ) {}
 
@@ -383,17 +384,11 @@ export class PurchasesService {
     ): Promise<PurchaseOutcome> {
         const reference = outcome.reference ?? null;
         const confirmed = await this.dataSource.transaction('READ COMMITTED', async (manager) => {
-            const updated = await this.purchases.markConfirmed(manager, reserved.id, reference);
-            if (!updated) {
-                await this.purchases.markRefundRequired(manager, reserved.id, reference);
-                return false;
+            if (await this.confirmation.confirmInTransaction(manager, reserved.id, reference)) {
+                return true;
             }
-            const items = await this.purchases.findItemsToSettle(manager, reserved.id);
-            for (const item of items) {
-                await this.inventory.confirmSold(manager, item.tierId, item.quantity);
-                await this.issueTickets(manager, item);
-            }
-            return true;
+            await this.purchases.markRefundRequired(manager, reserved.id, reference);
+            return false;
         });
 
         if (!confirmed) {
@@ -451,19 +446,6 @@ export class PurchasesService {
         }
         this.logger.warn({ event: LogEvent.PurchasePaymentUnknown, ...context });
         return outcomeOf(202, false, await this.loadRecord(reserved.id), seller);
-    }
-
-    /** Issues `quantity` tickets for the item, drawing a new code when one is already taken. */
-    private async issueTickets(manager: EntityManager, item: PurchaseItemToSettle): Promise<void> {
-        for (let issued = 0; issued < item.quantity; issued += 1) {
-            let stored = false;
-            for (let attempt = 1; attempt <= MAX_TICKET_CODE_ATTEMPTS && !stored; attempt += 1) {
-                stored = await this.purchases.insertTicket(manager, item.id, this.codes.generateTicketCode());
-            }
-            if (!stored) {
-                throw new DomainError(ErrorCode.InternalError, 'The tickets could not be issued.');
-            }
-        }
     }
 
     private async loadRecord(purchaseId: string): Promise<PurchaseRecord> {
