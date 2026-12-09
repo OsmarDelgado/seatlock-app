@@ -1,11 +1,23 @@
 import { ConsoleLogger } from '@nestjs/common';
 import { LogEvent } from '../common/log-events.js';
 import { dataSource, env } from './data-source.js';
+import { decideSeedRun, SeedDecision } from './seeds/seed-gating.js';
 import { resolveSeedOptions, seedDevelopmentData } from './seeds/development.seed.js';
 
 const logger = new ConsoleLogger('Seed', { json: true });
 
 async function runSeed(): Promise<void> {
+    const decision = decideSeedRun(env);
+    if (decision === SeedDecision.Skip) {
+        logger.log({ event: LogEvent.SeedSkipped, reason: 'SEED_DEVELOPMENT_DATA is not true' });
+        return;
+    }
+    if (decision === SeedDecision.RunInProduction) {
+        logger.warn({
+            event: LogEvent.SeedDevelopmentDataInProduction,
+            message: 'Seeding demo trips and a development cashier with NODE_ENV=production',
+        });
+    }
     const options = resolveSeedOptions(env);
     await dataSource.initialize();
     try {

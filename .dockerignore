@@ -12,3 +12,5 @@ docs
 .env.*
 !.env.example
 docker-compose*.yml
+.agents
+.claude

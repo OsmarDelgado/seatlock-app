@@ -6,16 +6,15 @@ single `docker compose up` starts the database, the API and the web client.
 
 Three guarantees drive the design:
 
-| Guarantee                    | How it is enforced                                                                                                                                                       | Details                                                                                   |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------- |
-| Never oversell               | A conditional `UPDATE` reserves seats and a `CHECK (reserved_count + sold_count <= capacity)` backs it up. Lock order is fixed, so concurrent purchases cannot deadlock. | [How a purchase works](#how-a-purchase-works)                                             |
-| Never charge twice           | Every purchase needs an `Idempotency-Key`; a repeated key replays the stored result and never reaches the payment provider. The provider call also carries a stable key. | [Idempotency resolution](#idempotency-resolution)                                         |
-| Never lock inventory forever | Reservations carry an `expires_at` and `ReservationExpiryService.expireStale()` releases them. **The scheduler that calls it is not built yet** (see below).             | [Reservation expiry](#reservation-expiry) and [Limitations](#known-limitations-and-risks) |
+| Guarantee                    | How it is enforced                                                                                                                                                       | Details                                           |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------- |
+| Never oversell               | A conditional `UPDATE` reserves seats and a `CHECK (reserved_count + sold_count <= capacity)` backs it up. Lock order is fixed, so concurrent purchases cannot deadlock. | [How a purchase works](#how-a-purchase-works)     |
+| Never charge twice           | Every purchase needs an `Idempotency-Key`; a repeated key replays the stored result and never reaches the payment provider. The provider call also carries a stable key. | [Idempotency resolution](#idempotency-resolution) |
+| Never lock inventory forever | Reservations carry an `expires_at` and `ReservationExpiryJob` runs `expireStale()` every minute and releases stale ones (when `JOBS_ENABLED=true`).                      | [Reservation expiry](#reservation-expiry)         |
 
 > **Current status.** The web channel is complete: search, purchase, lookup by folio, and a React client. The
 > point-of-sale (POS) channel is complete too: the API (`POST /pos/purchases`, `GET /pos/purchases/:folio`) and the
-> cashier screen at `/pos`. The scheduled expiry job is not built; it is described only under
-> [Roadmap](#roadmap).
+> cashier screen at `/pos`.
 
 ## Contents
 
@@ -99,7 +98,10 @@ docker compose down -v     # stop AND delete the database (resets the data and r
 ```
 
 > All default passwords and keys in `docker-compose.yml` and `.env.example` are for local use only. Override them
-> for anything that is not your machine.
+> for anything that is not your machine. The same goes for `SEED_DEVELOPMENT_DATA` and `ALLOW_MOCK_PAYMENTS`, which
+> the compose file defaults to `true` so the demo works with no setup (see
+> [Configuration](#configuration)); the `migrate` service then logs a `seed.development_data_in_production` warning,
+> because the stack runs with `NODE_ENV=production`.
 
 ## Development setup
 
@@ -120,7 +122,7 @@ pnpm db:up                    # PostgreSQL on 127.0.0.1:5432 (docker-compose.dev
 pnpm --filter @seatlock/api build
 set -a && . ./.env && set +a
 pnpm --filter @seatlock/api migrate
-pnpm --filter @seatlock/api seed
+SEED_DEVELOPMENT_DATA=true pnpm --filter @seatlock/api seed   # skipped unless the flag is true (already in .env.example)
 
 pnpm dev:api                  # API on http://localhost:3001/api (watch mode)
 pnpm dev:web                  # web on http://localhost:5173, proxies /api to port 3001
@@ -466,6 +468,7 @@ sequenceDiagram
             A->>D: record payment_result UNKNOWN, keep the hold
             A-->>C: 202 PENDING_PAYMENT
         end
+        Note over A,D: if Transaction B fails after SUCCEEDED, the charge is recorded<br/>(payment_result SUCCEEDED), the hold is kept, the answer is 202<br/>and the finalization sweep confirms the purchase later
         end
     end
 ```
@@ -480,6 +483,10 @@ Why this is safe:
   purchases never deadlock.
 - **Unknown is not failed.** A gateway timeout or error is `UNKNOWN`: the seats stay held and the purchase stays
   `PENDING_PAYMENT` instead of being released while a charge may still land.
+- **A paid purchase is never lost.** If Transaction B fails after the gateway took the money, the charge is recorded
+  with one separate statement, the seats stay reserved and the answer is 202. The finalization sweep then confirms the
+  purchase and issues its tickets, even past `expires_at`, and the expiry never expires it
+  ([ADR-021](docs/decisions.md#adr-021-charge-reconciliation)).
 - **Settlement is guarded.** Transaction B updates the purchase only `WHERE status = 'PENDING_PAYMENT'`, so a
   purchase that expired meanwhile is never confirmed over released seats.
 - **Folio collisions.** The purchase `INSERT` runs inside a `SAVEPOINT`; on a folio collision it rolls back to the
@@ -491,14 +498,15 @@ Why this is safe:
 of the canonical request (trip, items sorted by tier code, normalised buyer, payment token). When the insert finds
 an existing row for the key:
 
-| Stored purchase                          | Response                                                |
-| ---------------------------------------- | ------------------------------------------------------- |
-| Different request hash                   | 422 `IDEMPOTENCY_KEY_REUSED`                            |
-| `PENDING_PAYMENT`, no payment result yet | 409 `IDEMPOTENCY_KEY_IN_USE` with `Retry-After: 1`      |
-| `CONFIRMED`                              | 201 with `Idempotent-Replayed: true`                    |
-| `PENDING_PAYMENT` with result `UNKNOWN`  | 202 with `Idempotent-Replayed: true`                    |
-| `PAYMENT_FAILED`                         | 402 `PAYMENT_DECLINED` with `Idempotent-Replayed: true` |
-| `EXPIRED`                                | 409 `PURCHASE_EXPIRED` with `Idempotent-Replayed: true` |
+| Stored purchase                           | Response                                                    |
+| ----------------------------------------- | ----------------------------------------------------------- |
+| Different request hash                    | 422 `IDEMPOTENCY_KEY_REUSED`                                |
+| `PENDING_PAYMENT`, no payment result yet  | 409 `IDEMPOTENCY_KEY_IN_USE` with `Retry-After: 1`          |
+| `CONFIRMED`                               | 201 with `Idempotent-Replayed: true`                        |
+| `PENDING_PAYMENT` with result `UNKNOWN`   | 202 with `Idempotent-Replayed: true`                        |
+| `PENDING_PAYMENT` with result `SUCCEEDED` | 202 with `Idempotent-Replayed: true` (finalization pending) |
+| `PAYMENT_FAILED`                          | 402 `PAYMENT_DECLINED` with `Idempotent-Replayed: true`     |
+| `EXPIRED`                                 | 409 `PURCHASE_EXPIRED` with `Idempotent-Replayed: true`     |
 
 ### Reservation expiry
 
@@ -507,6 +515,27 @@ locks up to 100 stale `PENDING_PAYMENT` purchases (`FOR UPDATE SKIP LOCKED`), ma
 their seats once per tier. Overlapping runs skip each other's rows, so seats are never released twice. If a charge
 succeeds after its reservation expired, the purchase answers 409 `PURCHASE_EXPIRED` and is flagged
 `refund_required = true` for a later refund (see [Limitations](#known-limitations-and-risks)).
+
+`expireStale` never expires a purchase whose charge succeeded (`payment_result = 'SUCCEEDED'`): the customer paid, so
+that purchase is finalized instead (see [Charge finalization](#charge-finalization)).
+
+`ReservationExpiryJob` runs the finalization sweep and then `expireStale` every 60 seconds, so held seats (including
+`UNKNOWN` payments) come back within about a minute of `expires_at`. While a run returns a full batch of 100 it runs again, up to 10 times per tick,
+so a backlog drains without monopolizing the process. Ticks never overlap within a process, and a failed run is
+logged (`reservation.expiry_failed`, error type only) without stopping the timer. The timer exists only when
+`JOBS_ENABLED=true`; with `false` nothing calls `expireStale` ([ADR-020](docs/decisions.md#adr-020-expiry-job-and-small-hardening-fixes)).
+
+### Charge finalization
+
+If Transaction B fails after a successful charge (a database error, a deadlock, a ticket-issue failure), the API
+records the charge (`payment_result = 'SUCCEEDED'` and the gateway reference) with one separate statement, logs
+`purchase.confirmation_deferred` and answers 202, as for a slow payment. The seats stay reserved and the same
+`Idempotency-Key` replays the 202. `ChargeFinalizationService.finalizeCharged()` runs first in every job tick and
+confirms each such purchase with the same step as the request path (`CONFIRMED`, reserved to sold, tickets issued),
+whatever its `expires_at`, in one short transaction per purchase. A purchase that fails to finalize is logged
+(`purchase.finalization_failed`) and the sweep moves on. Only if even the recording statement fails does the customer see a
+500; then `purchase.charge_unrecorded` is logged and the charge must be reconciled by hand with the gateway, using the
+stable key `purchase:<id>` ([ADR-021](docs/decisions.md#adr-021-charge-reconciliation)).
 
 ## Inventory invariant
 
@@ -560,7 +589,7 @@ Base path `/api`. Interactive documentation (Swagger) exists only outside produc
 | `GET /pos/purchases/:folio`   | Read back one of the cashier's own sales      | 200      | 400, 401, 403, 404                     |
 
 **`GET /trips` query.** `origin` and `destination` (exact, case-insensitive), `date` (`YYYY-MM-DD`, a local day in
-`BUSINESS_TIMEZONE`), `page` (default 1) and `limit` (default 20, max 50). Without `date`, only future departures are
+`BUSINESS_TIMEZONE`), `page` (default 1, max 1000) and `limit` (default 20, max 50). Without `date`, only future departures are
 listed. Results are ordered by departure time. Each item has `id`, `origin`, `destination`, `departureAt`, `status`,
 `minPriceCents`, `currency` and `availableTotal`; the page has `page`, `limit` and `total`. Cancelled trips are listed
 with `status: "CANCELLED"`.
@@ -642,82 +671,90 @@ Errors use `application/problem+json` (RFC 9457). `code` is stable and is what c
 The API validates its environment once at startup and refuses to start on a missing or invalid value. Defaults
 below apply when a variable is omitted; the compose file passes the same defaults.
 
-| Variable                   | Default               | Meaning                                                                    |
-| -------------------------- | --------------------- | -------------------------------------------------------------------------- |
-| `NODE_ENV`                 | `development`         | `development`, `production` or `test`; production disables Swagger         |
-| `PORT`                     | `3001`                | API port                                                                   |
-| `DB_HOST`                  | required              | PostgreSQL host                                                            |
-| `DB_PORT`                  | `5432`                | PostgreSQL port                                                            |
-| `DB_USER`                  | required              | PostgreSQL user (compose default `seatlock`)                               |
-| `DB_PASSWORD`              | required              | PostgreSQL password (compose default is a local-only value)                |
-| `DB_NAME`                  | required              | Database name (compose default `seatlock`)                                 |
-| `DB_POOL_MAX`              | `20`                  | Connection pool size                                                       |
-| `RESERVATION_TTL_SECONDS`  | `600`                 | How long unpaid seats are held                                             |
-| `SALES_CUTOFF_MINUTES`     | `30`                  | Sales close this long before departure                                     |
-| `MAX_TICKETS_PER_PURCHASE` | `10`                  | Total quantity limit per purchase                                          |
-| `MAX_ITEMS_PER_PURCHASE`   | `5`                   | Number of distinct tiers per purchase                                      |
-| `PAYMENT_TIMEOUT_MS`       | `5000`                | Gateway call timeout; a timeout becomes `UNKNOWN`                          |
-| `DEFAULT_CURRENCY`         | `MXN`                 | Currency stamped on new purchases                                          |
-| `JOBS_ENABLED`             | `true`                | Reserved for the scheduled expiry job; **nothing reads it yet**            |
-| `THROTTLE_ENABLED`         | `true`                | Set `false` to disable rate limiting (the test suites do)                  |
-| `BUSINESS_TIMEZONE`        | `America/Mexico_City` | Time zone of the `date` filter on trip search                              |
-| `SEED_POS_API_KEY`         | optional              | Used only by the seed, for the development cashier; at least 16 characters |
+| Variable                   | Default               | Meaning                                                                                          |
+| -------------------------- | --------------------- | ------------------------------------------------------------------------------------------------ |
+| `NODE_ENV`                 | `development`         | `development`, `production` or `test`; production disables Swagger                               |
+| `PORT`                     | `3001`                | API port                                                                                         |
+| `DB_HOST`                  | required              | PostgreSQL host                                                                                  |
+| `DB_PORT`                  | `5432`                | PostgreSQL port                                                                                  |
+| `DB_USER`                  | required              | PostgreSQL user (compose default `seatlock`)                                                     |
+| `DB_PASSWORD`              | required              | PostgreSQL password (compose default is a local-only value)                                      |
+| `DB_NAME`                  | required              | Database name (compose default `seatlock`)                                                       |
+| `DB_POOL_MAX`              | `20`                  | Connection pool size                                                                             |
+| `RESERVATION_TTL_SECONDS`  | `600`                 | How long unpaid seats are held                                                                   |
+| `SALES_CUTOFF_MINUTES`     | `30`                  | Sales close this long before departure                                                           |
+| `MAX_TICKETS_PER_PURCHASE` | `10`                  | Total quantity limit per purchase                                                                |
+| `MAX_ITEMS_PER_PURCHASE`   | `5`                   | Number of distinct tiers per purchase                                                            |
+| `PAYMENT_TIMEOUT_MS`       | `5000`                | Gateway call timeout; a timeout becomes `UNKNOWN`                                                |
+| `DEFAULT_CURRENCY`         | `MXN`                 | Currency stamped on new purchases                                                                |
+| `JOBS_ENABLED`             | `true`                | Runs the reservation expiry job every minute; `false` disables the timer                         |
+| `THROTTLE_ENABLED`         | `true`                | Set `false` to disable rate limiting (the test suites do)                                        |
+| `BUSINESS_TIMEZONE`        | `America/Mexico_City` | IANA name of the `date` filter's time zone; UTC offsets such as `+05:00` are rejected at startup |
+| `ALLOW_MOCK_PAYMENTS`      | `false`               | The only gateway is simulated: with `NODE_ENV=production` the API refuses to start unless `true` |
+| `SEED_DEVELOPMENT_DATA`    | `false`               | The seed script does nothing unless `true`; it warns when run with `NODE_ENV=production`         |
+| `SEED_POS_API_KEY`         | optional              | Used only by the seed, for the development cashier; at least 16 characters                       |
 
 Development-only values: the database password and `SEED_POS_API_KEY` defaults in `docker-compose.yml` and
-`.env.example`. Do not reuse them anywhere real.
+`.env.example`, and the compose defaults `ALLOW_MOCK_PAYMENTS=true` and `SEED_DEVELOPMENT_DATA=true`. Do not reuse them
+anywhere real.
 
 ## Decisions
 
 Full text in [`docs/decisions.md`](docs/decisions.md).
 
-| ADR                                                                                              | Outcome                                                                            |
-| ------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------- |
-| [001](docs/decisions.md#adr-001-keep-nodeadapter-as-the-http-adapter)                            | Keep `NodeAdapter`; only `main.ts` and the test helper know the adapter            |
-| [002](docs/decisions.md#adr-002-pnpm-12-build-script-and-release-age-policy)                     | Explicit allow/deny list for dependency build scripts                              |
-| [003](docs/decisions.md#adr-003-environment-validation-defaults)                                 | DB settings are required; everything else has a safe default                       |
-| [004](docs/decisions.md#adr-004-health-endpoint-answers-503-through-serviceunavailableexception) | Health keeps a plain JSON contract (superseded in part by 009)                     |
-| [005](docs/decisions.md#adr-005-claudemd-is-excluded-from-prettier)                              | The hand-maintained project guide is excluded from Prettier                        |
-| [006](docs/decisions.md#adr-006-docker-images-and-the-api-deploy-output)                         | Multi-stage images; the API runtime holds only `dist` and production dependencies  |
-| [007](docs/decisions.md#adr-007-initial-schema-conventions)                                      | Named constraints, explicit `updated_at` writes, no triggers                       |
-| [008](docs/decisions.md#adr-008-development-seed)                                                | Idempotent seed with fixed ids and relative dates                                  |
-| [009](docs/decisions.md#adr-009-error-contract-details-problemjson)                              | `type` is `about:blank`; extra non-business codes; no internals in errors          |
-| [010](docs/decisions.md#adr-010-trip-search-details)                                             | Local-day window in SQL, stable ordering, two queries per search                   |
-| [011](docs/decisions.md#adr-011-trip-detail-and-availability)                                    | Tiers cheapest first; `salesOpen` is a pure function                               |
-| [012](docs/decisions.md#adr-012-repositories-use-typed-raw-sql)                                  | One repository style: typed raw SQL                                                |
-| [013](docs/decisions.md#adr-013-payment-port-purchase-codes-and-request-hash)                    | Payment port; Crockford codes; canonical request hash                              |
-| [014](docs/decisions.md#adr-014-web-purchase-flow-decisions)                                     | One database clock; status via web `Response`; masked buyer; `purchaseStatus`      |
-| [015](docs/decisions.md#adr-015-purchase-lookup-and-reservation-expiry)                          | Identical 404 on lookup; batched, deadlock-free expiry                             |
-| [016](docs/decisions.md#adr-016-web-frontend-decisions)                                          | Sandbox payment choice; key per attempt; 5 s polling; no PII persistence           |
-| [017](docs/decisions.md#adr-017-web-redesign)                                                    | Design tokens, CSP-safe styling, accessibility kept                                |
-| [018](docs/decisions.md#adr-018-point-of-sale-channel)                                           | One purchase flow per seller; per-cashier keys; cashier reads only their own sales |
-| [019](docs/decisions.md#adr-019-cashier-screen)                                                  | Key in memory only; verified through a folio that cannot exist; `Location` polled  |
+| ADR                                                                                              | Outcome                                                                                           |
+| ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
+| [001](docs/decisions.md#adr-001-keep-nodeadapter-as-the-http-adapter)                            | Keep `NodeAdapter`; only `main.ts` and the test helper know the adapter                           |
+| [002](docs/decisions.md#adr-002-pnpm-12-build-script-and-release-age-policy)                     | Explicit allow/deny list for dependency build scripts                                             |
+| [003](docs/decisions.md#adr-003-environment-validation-defaults)                                 | DB settings are required; everything else has a safe default                                      |
+| [004](docs/decisions.md#adr-004-health-endpoint-answers-503-through-serviceunavailableexception) | Health keeps a plain JSON contract (superseded in part by 009)                                    |
+| [005](docs/decisions.md#adr-005-claudemd-is-excluded-from-prettier)                              | The hand-maintained project guide is excluded from Prettier                                       |
+| [006](docs/decisions.md#adr-006-docker-images-and-the-api-deploy-output)                         | Multi-stage images; the API runtime holds only `dist` and production dependencies                 |
+| [007](docs/decisions.md#adr-007-initial-schema-conventions)                                      | Named constraints, explicit `updated_at` writes, no triggers                                      |
+| [008](docs/decisions.md#adr-008-development-seed)                                                | Idempotent seed with fixed ids and relative dates                                                 |
+| [009](docs/decisions.md#adr-009-error-contract-details-problemjson)                              | `type` is `about:blank`; extra non-business codes; no internals in errors                         |
+| [010](docs/decisions.md#adr-010-trip-search-details)                                             | Local-day window in SQL, stable ordering, two queries per search                                  |
+| [011](docs/decisions.md#adr-011-trip-detail-and-availability)                                    | Tiers cheapest first; `salesOpen` is a pure function                                              |
+| [012](docs/decisions.md#adr-012-repositories-use-typed-raw-sql)                                  | One repository style: typed raw SQL                                                               |
+| [013](docs/decisions.md#adr-013-payment-port-purchase-codes-and-request-hash)                    | Payment port; Crockford codes; canonical request hash                                             |
+| [014](docs/decisions.md#adr-014-web-purchase-flow-decisions)                                     | One database clock; status via web `Response`; masked buyer; `purchaseStatus`                     |
+| [015](docs/decisions.md#adr-015-purchase-lookup-and-reservation-expiry)                          | Identical 404 on lookup; batched, deadlock-free expiry                                            |
+| [016](docs/decisions.md#adr-016-web-frontend-decisions)                                          | Sandbox payment choice; key per attempt; 5 s polling; no PII persistence                          |
+| [017](docs/decisions.md#adr-017-web-redesign)                                                    | Design tokens, CSP-safe styling, accessibility kept                                               |
+| [018](docs/decisions.md#adr-018-point-of-sale-channel)                                           | One purchase flow per seller; per-cashier keys; cashier reads only their own sales                |
+| [019](docs/decisions.md#adr-019-cashier-screen)                                                  | Key in memory only; verified through a folio that cannot exist; `Location` polled                 |
+| [020](docs/decisions.md#adr-020-expiry-job-and-small-hardening-fixes)                            | Expiry job (60 s, bounded loop, no overlap, `JOBS_ENABLED`); page cap; zone check; nginx 413 JSON |
+| [021](docs/decisions.md#adr-021-charge-reconciliation)                                           | Deferred confirmation after a charge (202), finalization sweep, expiry skips paid purchases       |
+| [022](docs/decisions.md#adr-022-lost-acknowledgement-iana-time-zones-and-production-gating)      | Lost acknowledgement reload, IANA-only time zones, mock gateway and seed gates                    |
 
 ## Assumptions and edge cases
 
-| Case                                    | Behaviour                                                                                                                 |
-| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| Date filter                             | `date` is a local day in `BUSINESS_TIMEZONE` (default `America/Mexico_City`), not a UTC day                               |
-| Sales cutoff                            | Sales close `SALES_CUTOFF_MINUTES` before departure; exactly at the cutoff is already closed (409)                        |
-| Cancelled trip                          | Listed with `status: "CANCELLED"`; purchases answer 409 `TRIP_NOT_ON_SALE`                                                |
-| Sold out                                | 409 `INSUFFICIENT_CAPACITY`; the whole purchase rolls back, no partial reservation                                        |
-| Too many tickets or items               | 400 `VALIDATION_ERROR` against `MAX_TICKETS_PER_PURCHASE` and `MAX_ITEMS_PER_PURCHASE`                                    |
-| Repeated tier code in `items`           | 400 before hashing, so one canonical request maps to one hash                                                             |
-| Same key, same request                  | Replay of the stored result with `Idempotent-Replayed: true`; no second charge                                            |
-| Same key, different request             | 422 `IDEMPOTENCY_KEY_REUSED`                                                                                              |
-| Same key while the first is in flight   | 409 `IDEMPOTENCY_KEY_IN_USE` with `Retry-After: 1`                                                                        |
-| Slow or failed gateway call             | Treated as `UNKNOWN`, never as failed: 202, seats held until `expires_at`; the web client checks every 5 s for up to 30 s |
-| Declined payment                        | 402, seats released immediately                                                                                           |
-| Payment succeeds after the hold expired | 409 `PURCHASE_EXPIRED`; purchase gets `refund_required = true` and a `purchase.refund_required` warning log               |
-| Lookup anti-enumeration                 | Unknown folio and wrong email produce the same 404 body (only `requestId` differs)                                        |
-| Buyer privacy                           | The web channel returns the buyer masked (`An*** P.`, `a***@example.com`); the clear value is stored                      |
-| POS buyer                               | Optional; shown unmasked to the cashier who made the sale, `null` for an anonymous one                                    |
-| POS read access                         | A cashier reads only their own POS sales; any other folio is the same 404                                                 |
-| POS idempotency                         | Keys are scoped per cashier (`pos:<cashierId>`) and separate from the web scope                                           |
-| Folio or ticket code collision          | Folio: savepoint, new folio, up to 3 attempts. Ticket code: `ON CONFLICT DO NOTHING`, redraw up to 3 times                |
-| Folio and code format                   | Folio `SLK-XXXX-XXXX-XXXX`, ticket code 16 characters; Crockford Base32 from `crypto.randomInt`, never sequential         |
-| Request id                              | Honoured from `X-Request-Id` when valid, otherwise generated; present in responses, errors and logs                       |
-| Malformed `Idempotency-Key`             | 400 `VALIDATION_ERROR` (missing: 400 `IDEMPOTENCY_KEY_REQUIRED`)                                                          |
-| Web purchase needs an email             | Enforced by validation and by `purchases_web_buyer_email_check`                                                           |
+| Case                                                  | Behaviour                                                                                                                       |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| Date filter                                           | `date` is a local day in `BUSINESS_TIMEZONE` (default `America/Mexico_City`), not a UTC day                                     |
+| Sales cutoff                                          | Sales close `SALES_CUTOFF_MINUTES` before departure; exactly at the cutoff is already closed (409)                              |
+| Cancelled trip                                        | Listed with `status: "CANCELLED"`; purchases answer 409 `TRIP_NOT_ON_SALE`                                                      |
+| Sold out                                              | 409 `INSUFFICIENT_CAPACITY`; the whole purchase rolls back, no partial reservation                                              |
+| Too many tickets or items                             | 400 `VALIDATION_ERROR` against `MAX_TICKETS_PER_PURCHASE` and `MAX_ITEMS_PER_PURCHASE`                                          |
+| Repeated tier code in `items`                         | 400 before hashing, so one canonical request maps to one hash                                                                   |
+| Same key, same request                                | Replay of the stored result with `Idempotent-Replayed: true`; no second charge                                                  |
+| Same key, different request                           | 422 `IDEMPOTENCY_KEY_REUSED`                                                                                                    |
+| Same key while the first is in flight                 | 409 `IDEMPOTENCY_KEY_IN_USE` with `Retry-After: 1`                                                                              |
+| Slow or failed gateway call                           | Treated as `UNKNOWN`, never as failed: 202, seats held until `expires_at`; the web client checks every 5 s for up to 30 s       |
+| Declined payment                                      | 402, seats released immediately                                                                                                 |
+| Payment succeeds after the hold expired               | 409 `PURCHASE_EXPIRED`; purchase gets `refund_required = true` and a `purchase.refund_required` warning log                     |
+| Transaction B fails after the charge                  | 202 and the seats stay reserved; the sweep confirms the purchase later, even after `expires_at` (`purchase.finalized`)          |
+| Transaction B commits but its acknowledgement is lost | The purchase is reloaded: `CONFIRMED` answers 201 with the tickets, no refund flag; `EXPIRED` keeps the 409 and the refund flag |
+| Lookup anti-enumeration                               | Unknown folio and wrong email produce the same 404 body (only `requestId` differs)                                              |
+| Buyer privacy                                         | The web channel returns the buyer masked (`An*** P.`, `a***@example.com`); the clear value is stored                            |
+| POS buyer                                             | Optional; shown unmasked to the cashier who made the sale, `null` for an anonymous one                                          |
+| POS read access                                       | A cashier reads only their own POS sales; any other folio is the same 404                                                       |
+| POS idempotency                                       | Keys are scoped per cashier (`pos:<cashierId>`) and separate from the web scope                                                 |
+| Folio or ticket code collision                        | Folio: savepoint, new folio, up to 3 attempts. Ticket code: `ON CONFLICT DO NOTHING`, redraw up to 3 times                      |
+| Folio and code format                                 | Folio `SLK-XXXX-XXXX-XXXX`, ticket code 16 characters; Crockford Base32 from `crypto.randomInt`, never sequential               |
+| Request id                                            | Honoured from `X-Request-Id` when valid, otherwise generated; present in responses, errors and logs                             |
+| Malformed `Idempotency-Key`                           | 400 `VALIDATION_ERROR` (missing: 400 `IDEMPOTENCY_KEY_REQUIRED`)                                                                |
+| Web purchase needs an email                           | Enforced by validation and by `purchases_web_buyer_email_check`                                                                 |
 
 ## Testing
 
@@ -754,31 +791,32 @@ requests only), `format`, `lint`, `typecheck`, `test` and `test-e2e` (against a 
 | Secrets        | None committed; `.env` is git-ignored and `.env.example` holds local-only values                             |
 | SQL            | Every value is a bound parameter; only constant, allow-listed fragments are ever interpolated                |
 
+Every item of the architecture and Docker checklists in `CLAUDE.md` was audited with evidence (commands, outputs and
+file references) in [`docs/hardening-checklist.md`](docs/hardening-checklist.md).
+
 ## Known limitations and risks
 
 Read this before deploying anywhere beyond a local machine.
 
-| Risk                                                                                           | Consequence                                                                                                                 | Next step                                                           |
-| ---------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| No scheduler runs `expireStale()`                                                              | Held seats (including `UNKNOWN` payments) are never released automatically, so capacity can stay locked                     | Add `ReservationExpiryJob`, run every minute                        |
-| Transaction B fails after a successful charge (for example a database error)                   | The customer is charged, the answer is a 500 and the purchase stays `PENDING_PAYMENT` with no result; nothing reconciles it | Reconcile with the gateway using the stable key `purchase:<id>`     |
-| `refund_required` has no consumer                                                              | A charge that lands after expiry is flagged but nobody refunds it                                                           | Refund and reconciliation process                                   |
-| The mock gateway is bound unconditionally, and any unknown token is declined                   | A production deployment could not take real payments; nothing blocks starting it that way                                   | Select the gateway by environment; refuse the mock in production    |
-| The `migrate` service seeds the development data, including a cashier with a known default key | A production-like stack ships demo trips and a default key                                                                  | Skip the seed in production; require a real key                     |
-| POS keys are a single SHA-256 digest of a high-entropy key, not a slow hash                    | Safe only while keys are long and random; a short or guessable key could be recovered from a database leak                  | Generate keys server-side, or move to a keyed or slow hash          |
-| The POS purchase throttle (20 per minute) is keyed by client IP                                | Cashiers sharing one NAT address share one budget, so a busy counter can be answered 429 while others are idle              | Key the limit by cashier instead of by IP                           |
-| A client that follows `Location` after a 202 cannot see a stuck `PENDING_PAYMENT` settle       | Until the expiry scheduler exists the status never changes; the web and cashier screens stop polling after 30 s             | Build the scheduler; keep the bounded polling                       |
-| Failed `X-POS-Key` attempts are limited only by the global 100 per minute per IP               | Online guessing is slowed, not locked out; there is no per-key backoff or alerting                                          | Per-IP failure counters and alerts                                  |
-| The mock gateway remembers idempotency keys in memory                                          | A restart forgets them; only matters for the mock                                                                           | Not needed once a real provider is used                             |
-| Seed dates are relative to the first run (`ON CONFLICT DO NOTHING`)                            | On an old volume the seeded trips eventually depart in the past                                                             | `docker compose down -v` to refresh                                 |
-| Tiers of one trip with different currencies                                                    | The schema allows it; a purchase across them fails with a 500                                                               | Constrain currency per trip or support mixed currencies             |
-| An oversized body is rejected by nginx first (`client_max_body_size 16k`)                      | That 413 is nginx's HTML page, not problem+json; the API's own 413 only appears when it is reached directly                 | Add an nginx `error_page` returning problem+json                    |
-| `page` in `GET /trips` has no upper bound                                                      | A huge page number runs a large-offset query that returns no rows                                                           | Cap `page` or move to keyset pagination                             |
-| An invalid `BUSINESS_TIMEZONE` is not caught at startup                                        | Trip search fails with a 500 only when a `date` filter is used                                                              | Validate the zone name in `validateEnv`                             |
-| The API trusts `X-Forwarded-For` from loopback and private addresses                           | A client that can reach the API directly on a private network could spoof its IP for rate limiting                          | Keep the API unpublished (as compose does) or narrow the trust list |
-| Lookup is protected by folio plus email only                                                   | The folio is high-entropy and lookups are limited to 10 per minute per IP, but there is no second factor                    | One-time code or magic link                                         |
-| No cancellation, refund or trip-change flow                                                    | Cancelling a trip does not touch purchases already made                                                                     | Out of scope for this iteration                                     |
-| The web client has no DOM tests                                                                | Focus and `aria-live` behaviour are checked by hand in the Docker stack                                                     | Add component tests                                                 |
+| Risk                                                                                          | Consequence                                                                                                                                                                                               | Next step                                                           |
+| --------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| Transaction B fails after a successful charge **and** recording the charge fails too          | Rare: the customer is charged, the answer is a 500 and the purchase looks unpaid until it expires; only a log tells (`purchase.charge_unrecorded`)                                                        | Reconcile with the gateway using the stable key `purchase:<id>`     |
+| `refund_required` has no consumer                                                             | A charge that lands after expiry is flagged but nobody refunds it                                                                                                                                         | Refund and reconciliation process                                   |
+| The only payment gateway is the mock, and any unknown token is declined                       | Production refuses to start without `ALLOW_MOCK_PAYMENTS=true`, but with it the API takes simulated payments: no real money can move                                                                      | Implement a real `PaymentGateway` (the port is ready)               |
+| The compose `migrate` service seeds demo data (a cashier with a known default key) by default | Only `SEED_DEVELOPMENT_DATA=true` seeds, and the compose file sets it for the local demo; a deployment that keeps that default ships demo trips and a known key (the run warns)                           | Set `SEED_DEVELOPMENT_DATA=false` and provision real cashiers       |
+| POS keys are a single SHA-256 digest of a high-entropy key, not a slow hash                   | Safe only while keys are long and random; a short or guessable key could be recovered from a database leak                                                                                                | Generate keys server-side, or move to a keyed or slow hash          |
+| The POS purchase throttle (20 per minute) is keyed by client IP                               | Cashiers sharing one NAT address share one budget, so a busy counter can be answered 429 while others are idle                                                                                            | Key the limit by cashier instead of by IP                           |
+| A client that follows `Location` after a 202 cannot see a stuck `PENDING_PAYMENT` settle      | The expiry job settles an `UNKNOWN` one only after `expires_at` (10 minutes by default); a charged one is finalized within about a minute of the database recovering; the screens stop polling after 30 s | Keep the bounded polling; the folio lookup shows the final state    |
+| Failed `X-POS-Key` attempts are limited only by the global 100 per minute per IP              | Online guessing is slowed, not locked out; there is no per-key backoff or alerting                                                                                                                        | Per-IP failure counters and alerts                                  |
+| The mock gateway remembers idempotency keys in memory                                         | A restart forgets them; only matters for the mock                                                                                                                                                         | Not needed once a real provider is used                             |
+| Seed dates are relative to the first run (`ON CONFLICT DO NOTHING`)                           | On an old volume the seeded trips eventually depart in the past                                                                                                                                           | `docker compose down -v` to refresh                                 |
+| Tiers of one trip with different currencies                                                   | The schema allows it; a purchase across them fails with a 500                                                                                                                                             | Constrain currency per trip or support mixed currencies             |
+| The API trusts `X-Forwarded-For` from loopback and private addresses                          | A client that can reach the API directly on a private network could spoof its IP for rate limiting                                                                                                        | Keep the API unpublished (as compose does) or narrow the trust list |
+| nginx answers 502, 503 and 504 with its default HTML page                                     | Those upstream errors carry no problem+json body and none of the security headers                                                                                                                         | Add `error_page` handlers like the one for 413                      |
+| On Docker Desktop or WSL, `$remote_addr` can be the bridge gateway                            | Every client would share one rate-limit key when the stack runs there                                                                                                                                     | Run behind a real reverse proxy that forwards the client address    |
+| Lookup is protected by folio plus email only                                                  | The folio is high-entropy and lookups are limited to 10 per minute per IP, but there is no second factor                                                                                                  | One-time code or magic link                                         |
+| No cancellation, refund or trip-change flow                                                   | Cancelling a trip does not touch purchases already made                                                                                                                                                   | Out of scope for this iteration                                     |
+| The web client has no DOM tests                                                               | Focus and `aria-live` behaviour are checked by hand in the Docker stack                                                                                                                                   | Add component tests                                                 |
 
 ## Roadmap
 
@@ -786,12 +824,11 @@ Planned, in rough order. None of this exists yet.
 
 | Item                      | Notes                                                                                                                           |
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| Scheduled expiry          | `ReservationExpiryJob` every 60 seconds calling `expireStale()`, switchable with `JOBS_ENABLED`; closes the first risk above    |
-| Production hardening      | Gate the mock gateway and the development seed by environment, review proxy trust, keep Swagger off in production (already so)  |
+| Production hardening      | Review proxy trust (the other hardening items are done)                                                                         |
 | UUIDv7 primary keys       | Native `uuidv7()` needs PostgreSQL 18; on 17, generate in the application. Replace `@IsUUID('4')` with a version-agnostic check |
 | Safer lookup              | One-time code or magic link instead of folio plus email                                                                         |
 | Confirmation email        | Sent from a transactional outbox so a purchase and its notification cannot diverge                                              |
-| Refund and reconciliation | Process `refund_required` purchases and reconcile unknown payments with the provider                                            |
+| Refund and reconciliation | Process `refund_required` purchases, reconcile unknown payments and unrecorded charges with the provider                        |
 | OpenAPI export            | Publish the Swagger document as a build artifact                                                                                |
 
 ## Contributing

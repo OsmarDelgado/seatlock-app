@@ -2,7 +2,7 @@ import { ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import { IsInt, IsOptional, IsString, Matches, Max, MaxLength, Min, ValidateBy } from 'class-validator';
 import { isCalendarDate } from '../calendar-date.js';
-import { DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE } from '../trips.constants.js';
+import { DEFAULT_PAGE_SIZE, MAX_PAGE, MAX_PAGE_SIZE } from '../trips.constants.js';
 
 const TEXT_MAX_LENGTH = 80;
 
@@ -33,10 +33,11 @@ export class SearchTripsQuery {
     })
     date?: string;
 
-    @ApiPropertyOptional({ minimum: 1, default: 1 })
+    @ApiPropertyOptional({ minimum: 1, maximum: MAX_PAGE, default: 1 })
     @Type(() => Number)
     @IsInt()
     @Min(1)
+    @Max(MAX_PAGE)
     page = 1;
 
     @ApiPropertyOptional({ minimum: 1, maximum: MAX_PAGE_SIZE, default: DEFAULT_PAGE_SIZE })

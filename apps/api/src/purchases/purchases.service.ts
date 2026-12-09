@@ -16,6 +16,7 @@ import { PurchaseStatus, SalesChannel } from './entities/purchase.entity.js';
 import { InventoryRepository, type TierRef } from './inventory.repository.js';
 import { computeRequestHash, normalizeEmail } from './idempotency.js';
 import { normalizeLookupEmail, normalizeLookupFolio } from './purchase-lookup.js';
+import { PurchaseConfirmationService } from './purchase-confirmation.service.js';
 import { PricingService } from './pricing.service.js';
 import { type PurchaseOutcome } from './purchase-outcome.js';
 import { assertPurchaseLimits } from './purchase-limits.js';
@@ -32,10 +33,9 @@ import {
     IDEMPOTENT_REPLAYED_HEADER,
     IN_USE_RETRY_AFTER_SECONDS,
     MAX_FOLIO_ATTEMPTS,
-    MAX_TICKET_CODE_ATTEMPTS,
     RETRY_AFTER_HEADER,
 } from './purchases.constants.js';
-import { PurchasesRepository, type PurchaseItemToSettle, type PurchaseRecord } from './purchases.repository.js';
+import { PurchasesRepository, type PurchaseRecord } from './purchases.repository.js';
 import { withTimeout } from './with-timeout.js';
 
 export interface Buyer {
@@ -98,6 +98,7 @@ export class PurchasesService {
         private readonly inventory: InventoryRepository,
         private readonly pricing: PricingService,
         private readonly codes: CodeGenerator,
+        private readonly confirmation: PurchaseConfirmationService,
         @Inject(PAYMENT_GATEWAY) private readonly gateway: PaymentGateway,
     ) {}
 
@@ -382,36 +383,97 @@ export class PurchasesService {
         seller: PurchaseSeller,
     ): Promise<PurchaseOutcome> {
         const reference = outcome.reference ?? null;
-        const confirmed = await this.dataSource.transaction('READ COMMITTED', async (manager) => {
-            const updated = await this.purchases.markConfirmed(manager, reserved.id, reference);
-            if (!updated) {
+        let confirmed: boolean;
+        try {
+            confirmed = await this.dataSource.transaction('READ COMMITTED', async (manager) => {
+                if (await this.confirmation.confirmInTransaction(manager, reserved.id, reference)) {
+                    return true;
+                }
                 await this.purchases.markRefundRequired(manager, reserved.id, reference);
                 return false;
-            }
-            const items = await this.purchases.findItemsToSettle(manager, reserved.id);
-            for (const item of items) {
-                await this.inventory.confirmSold(manager, item.tierId, item.quantity);
-                await this.issueTickets(manager, item);
-            }
-            return true;
-        });
+            });
+        } catch (error) {
+            return this.deferConfirmation(reserved, reference, context, seller, error);
+        }
 
         if (!confirmed) {
-            this.logger.warn({
-                event: LogEvent.PurchaseRefundRequired,
-                ...context,
-                code: ErrorCode.PurchaseExpired,
-            });
-            throw new DomainError(
-                ErrorCode.PurchaseExpired,
-                'The reservation expired before the payment was confirmed.',
-                {
-                    folio: reserved.folio,
-                },
-            );
+            return this.rejectLateCharge(reserved, context);
         }
         this.logger.log({ event: LogEvent.PurchaseConfirmed, ...context });
         return outcomeOf(201, false, await this.loadRecord(reserved.id), seller);
+    }
+
+    /**
+     * Transaction B failed after the gateway took the money. The charge is recorded with one autocommit statement
+     * outside the failed transaction and the purchase stays PENDING_PAYMENT with its seats reserved: the customer
+     * gets a 202 and the finalization sweep confirms it later. Only when even that record fails is the original
+     * error rethrown (a 500) and the charge logged for manual reconciliation by its gateway key.
+     */
+    private async deferConfirmation(
+        reserved: ReservedPurchase,
+        reference: string | null,
+        context: LogContext,
+        seller: PurchaseSeller,
+        cause: unknown,
+    ): Promise<PurchaseOutcome> {
+        let recorded: boolean;
+        try {
+            recorded = await this.purchases.recordSucceededCharge(this.dataSource.manager, reserved.id, reference);
+        } catch {
+            this.logger.error({ event: LogEvent.PurchaseChargeUnrecorded, ...context });
+            throw cause;
+        }
+        if (!recorded) {
+            return this.resolveUnrecordedCharge(reserved, reference, context, seller);
+        }
+        this.logger.warn({
+            event: LogEvent.PurchaseConfirmationDeferred,
+            ...context,
+            errorType: errorTypeOf(cause),
+        });
+        return outcomeOf(202, false, await this.loadRecord(reserved.id), seller);
+    }
+
+    /**
+     * The guarded UPDATE that records the charge matched no PENDING_PAYMENT row, so the purchase is no longer what
+     * Transaction B left it as. The real status decides, because a failed request does not mean a failed commit:
+     * - CONFIRMED: Transaction B committed and only its acknowledgement was lost (a connection dropped after
+     *   COMMIT). The purchase is complete, so the answer is the 201 it would have been.
+     * - PENDING_PAYMENT: another writer already recorded the payment; the finalization sweep completes it (202).
+     * - EXPIRED: the expiry job released the seats first, the late-charge case.
+     * - Anything else (PAYMENT_FAILED) cannot hold a successful charge: it is flagged for refund like a late
+     *   charge, so no customer is told "confirmed" without tickets and the money is never forgotten.
+     */
+    private async resolveUnrecordedCharge(
+        reserved: ReservedPurchase,
+        reference: string | null,
+        context: LogContext,
+        seller: PurchaseSeller,
+    ): Promise<PurchaseOutcome> {
+        const current = await this.loadRecord(reserved.id);
+        switch (current.status) {
+            case PurchaseStatus.Confirmed:
+                this.logger.log({ event: LogEvent.PurchaseConfirmed, ...context });
+                return outcomeOf(201, false, current, seller);
+            case PurchaseStatus.PendingPayment:
+                this.logger.warn({ event: LogEvent.PurchaseConfirmationDeferred, ...context });
+                return outcomeOf(202, false, current, seller);
+            case PurchaseStatus.Expired:
+            case PurchaseStatus.PaymentFailed:
+                await this.purchases.markRefundRequired(this.dataSource.manager, reserved.id, reference);
+                return this.rejectLateCharge(reserved, context);
+        }
+    }
+
+    /**
+     * The money was taken but the purchase cannot be confirmed: logs the refund-required event and answers 409.
+     * It sets nothing itself: callers record the refund flag first (see `markRefundRequired`).
+     */
+    private rejectLateCharge(reserved: ReservedPurchase, context: LogContext): never {
+        this.logger.warn({ event: LogEvent.PurchaseRefundRequired, ...context, code: ErrorCode.PurchaseExpired });
+        throw new DomainError(ErrorCode.PurchaseExpired, 'The reservation expired before the payment was confirmed.', {
+            folio: reserved.folio,
+        });
     }
 
     private async decline(reserved: ReservedPurchase, context: LogContext): Promise<PurchaseOutcome> {
@@ -453,19 +515,6 @@ export class PurchasesService {
         return outcomeOf(202, false, await this.loadRecord(reserved.id), seller);
     }
 
-    /** Issues `quantity` tickets for the item, drawing a new code when one is already taken. */
-    private async issueTickets(manager: EntityManager, item: PurchaseItemToSettle): Promise<void> {
-        for (let issued = 0; issued < item.quantity; issued += 1) {
-            let stored = false;
-            for (let attempt = 1; attempt <= MAX_TICKET_CODE_ATTEMPTS && !stored; attempt += 1) {
-                stored = await this.purchases.insertTicket(manager, item.id, this.codes.generateTicketCode());
-            }
-            if (!stored) {
-                throw new DomainError(ErrorCode.InternalError, 'The tickets could not be issued.');
-            }
-        }
-    }
-
     private async loadRecord(purchaseId: string): Promise<PurchaseRecord> {
         const record = await this.purchases.findById(purchaseId);
         if (record === null) {
@@ -493,6 +542,11 @@ function outcomeOf(
 function sellerLogFields(seller: PurchaseSeller): { channel: SalesChannel; cashierId?: string } {
     const cashierId = cashierIdOf(seller);
     return cashierId === null ? { channel: seller.channel } : { channel: seller.channel, cashierId };
+}
+
+/** Only the error type is logged: messages from the database layer may carry SQL. */
+function errorTypeOf(error: unknown): string {
+    return error instanceof Error ? error.name : 'unknown';
 }
 
 function keyInUse(): DomainError {

@@ -10,6 +10,7 @@ import {
     Max,
     Min,
     MinLength,
+    registerDecorator,
     validateSync,
 } from 'class-validator';
 
@@ -27,6 +28,41 @@ function toBoolean({ value }: { value: unknown }): unknown {
         return false;
     }
     return value;
+}
+
+/**
+ * `Intl.DateTimeFormat` accepts UTC offsets such as `+05:00`, but PostgreSQL reads an offset with POSIX sign
+ * semantics (reversed), so the date filter would silently shift. Only names are safe, and no IANA name starts
+ * with a sign or a digit.
+ */
+const UTC_OFFSET_PREFIX = /^[+\-\d]/;
+
+function isKnownTimeZone(value: unknown): boolean {
+    if (typeof value !== 'string' || value.trim() === '' || UTC_OFFSET_PREFIX.test(value.trim())) {
+        return false;
+    }
+    try {
+        new Intl.DateTimeFormat('en-US', { timeZone: value });
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+/** Fails startup on a time zone the runtime cannot resolve or that is a UTC offset, instead of on the first search. */
+function IsTimeZone() {
+    return (target: object, propertyName: string): void => {
+        registerDecorator({
+            name: 'isTimeZone',
+            target: target.constructor,
+            propertyName,
+            validator: {
+                validate: isKnownTimeZone,
+                defaultMessage: () =>
+                    `${propertyName} must be an IANA time zone name such as America/Mexico_City, not a UTC offset`,
+            },
+        });
+    };
 }
 
 /**
@@ -109,7 +145,21 @@ export class EnvironmentVariables {
 
     @IsString()
     @IsNotEmpty()
+    @IsTimeZone()
     BUSINESS_TIMEZONE = 'America/Mexico_City';
+
+    /**
+     * The only payment gateway is the simulated one (ADR-013). In production the API refuses to start unless an
+     * operator states this explicitly; outside production the mock is always allowed.
+     */
+    @Transform(toBoolean)
+    @IsBoolean()
+    ALLOW_MOCK_PAYMENTS = false;
+
+    /** The seed script creates demo trips and a cashier with a known key, so it does nothing unless this is true. */
+    @Transform(toBoolean)
+    @IsBoolean()
+    SEED_DEVELOPMENT_DATA = false;
 
     /** Plaintext POS key of the development cashier. Only the seed script needs it (and then requires it). */
     @IsOptional()

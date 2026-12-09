@@ -7,7 +7,7 @@ import { PurchasesRepository } from './purchases.repository.js';
 
 /**
  * Releases the seats of purchases whose reservation ran out (CLAUDE.md section 6, "Reservation expiry").
- * The scheduled job only calls `expireStale`; the logic lives here so tests call it directly.
+ * `ReservationExpiryJob` only calls `expireStale` on a timer; the logic lives here so tests call it directly.
  */
 @Injectable()
 export class ReservationExpiryService {

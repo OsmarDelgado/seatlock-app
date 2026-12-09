@@ -308,8 +308,8 @@ sees when its reservation expires while the charge is in flight.
   with 200 and the buyer masked; `tickets` appear only when CONFIRMED. The log event `purchase.lookup` carries the
   folio of a hit and never the email.
 - **`expireStale(now)` placement.** It lives in `ReservationExpiryService` (exported from `PurchasesModule`) and takes
-  the clock as an argument, so tests drive it directly and the scheduled job only calls it. No scheduler is
-  registered yet.
+  the clock as an argument, so tests drive it directly and the scheduled job only calls it. The job arrived
+  with ADR-020.
 - **Batch semantics.** One transaction locks up to 100 stale PENDING_PAYMENT purchases (`ORDER BY expires_at ... FOR
 UPDATE SKIP LOCKED`), marks them EXPIRED and releases their seats. Overlapping runs skip each other's rows, so no
   seat is released twice, and a backlog above 100 is cleared by the next runs. Seats are released once per tier
@@ -482,3 +482,127 @@ a credential, in a browser that may be shared at a counter, and it should reuse 
 revoked mid-sale is discovered on the next request, and the sale form is lost with it (a confirmed or pending sale is
 not: the API still has it and replays it for the same `Idempotency-Key`). The verification request counts against the
 global 100 per minute limit, like any other read. Page components have no DOM tests (ADR-016); the pure modules do.
+
+## ADR-020: Expiry job and small hardening fixes
+
+**Context.** Phase 8 closes the open risks: nothing called `expireStale()`, `page` had no upper bound, a bad
+`BUSINESS_TIMEZONE` failed only at the first date search, nginx answered an oversized body with an HTML page, and CI jobs
+had no timeout while a newer push to `main` could cancel the run of the previous commit.
+
+**Decision.**
+
+- **Job.** `ReservationExpiryJob` calls `expireStale(new Date())` every 60 seconds. While a run returns a full batch
+  (100) it runs again, at most 10 runs per tick, so a backlog drains but cannot monopolize the process; the rest waits
+  for the next tick. A guard flag makes a tick that starts while the previous one still runs do nothing, so one process
+  never overlaps itself (several processes are already safe: `FOR UPDATE SKIP LOCKED`, ADR-015). A failure is caught
+  and logged as `reservation.expiry_failed` with the error type only (no message, stack or SQL, which the database
+  layer may put in a message); the timer keeps running.
+- **Enable switch.** `JOBS_ENABLED` is read through the validated `ConfigService` when the application bootstraps, and
+  only then does the job add its interval to the `SchedulerRegistry` (`@nestjs/schedule` 12.0.4, which supports Nest 12).
+  A `@Interval` decorator or a conditional `ScheduleModule` would need the value at import time, before the validated
+  configuration exists, and would force a second reading of `process.env`. Job settings travel in one injectable
+  (`EXPIRY_JOB_OPTIONS`), which tests override to run the job with a short interval. The interval and the run cap are
+  constants, not configuration (CLAUDE.md section 8: environment only for what may change per environment). With the switch off
+  there is no timer and the interval is never created. The timer is removed on shutdown.
+- **`MAX_PAGE = 1000`.** `GET /trips` rejects a larger `page` with 400 `VALIDATION_ERROR`. With the largest `limit`
+  it still reaches 50,000 trips; beyond that a client should narrow the search. Keyset pagination stays a later option.
+- **Time zone check.** `validateEnv` rejects a `BUSINESS_TIMEZONE` that `Intl.DateTimeFormat` cannot resolve, so the
+  process fails at startup. Names are accepted as `Intl` accepts them (case-insensitive), as PostgreSQL does too.
+- **nginx 413.** `error_page 413` sends the response to a named location that returns `application/problem+json` with
+  the API's shape (`type: about:blank`, `title`, `status`, `code: PAYLOAD_TOO_LARGE`, `detail`, `requestId`). The
+  request id is nginx's `$request_id`, because the request never reached the API. The location repeats the security
+  headers with `always`.
+- **CI.** Every job has `timeout-minutes` (5 to 15). Concurrency keeps one group per ref, but `cancel-in-progress` is
+  true only for pull requests, so a run on `main` always finishes.
+
+**Consequences.** Seats held by an `UNKNOWN` payment come back within about a minute of `expires_at`. A process with
+`JOBS_ENABLED=false` never expires anything; with several API replicas every one runs the job, which is safe but
+redundant. The 413 detail text says 16 kB, a number repeated in `nginx.conf` and in the API body limit.
+
+## ADR-021: Charge reconciliation
+
+**Context.** Transaction B can fail after the gateway answered `SUCCEEDED` (database error, deadlock, ticket-issue
+failure). The customer was charged, but the purchase stayed `PENDING_PAYMENT` with no result: the API answered 500,
+replays answered `IDEMPOTENCY_KEY_IN_USE`, and the expiry job would later expire it with no trace of the charge.
+
+**Decision.**
+
+- **Defer, do not fail.** When the confirmation transaction throws, one guarded autocommit `UPDATE` outside it records
+  `payment_result = 'SUCCEEDED'` and the gateway reference (`WHERE status = 'PENDING_PAYMENT'`). The purchase keeps its
+  seats and the answer is 202 with the pending representation, with a `purchase.confirmation_deferred` warning (error
+  type only: no message, stack or SQL). One service path serves both channels.
+- **Why 202.** The money is taken and the purchase will be finalized, so 500 would tell the customer to retry a sale
+  that already happened, and 201 would promise tickets that do not exist yet. 202 already means "accepted, settling" to
+  both clients, which poll. A replay of the same key answers 202 as well: a non-null `payment_result` is not "still
+  charging", and no replay ever reaches the gateway.
+- **Finalization sweep.** `ChargeFinalizationService.finalizeCharged()` runs first in every job tick (same cap as the
+  expiry) and confirms `PENDING_PAYMENT` purchases with `payment_result = 'SUCCEEDED'` through the same
+  `PurchaseConfirmationService` step the request path uses. It confirms them **regardless of `expires_at`**: the seats
+  are still reserved (nothing released them) and the customer paid, so refusing the sale because a clock ran out would
+  turn a recoverable delay into a refund.
+- **Expiry never expires a paid purchase.** `expireStale` excludes `payment_result = 'SUCCEEDED'` in its lock query and
+  in `markExpired`. The in-flight race keeps its semantics: while a charge is in flight the result is not recorded yet,
+  so expiry may still win and the late success becomes `refund_required` (ADR-015).
+- **Per-purchase isolation.** The sweep reads a bounded batch without locks, then confirms each purchase in its own short
+  transaction that re-selects its row `FOR UPDATE SKIP LOCKED`. One transaction for the whole batch would hold every tier
+  row it touched until the end, in purchase order instead of tier id order, and could deadlock with a purchase request. A
+  savepoint per purchase keeps the outer locks, so it does not help. Separate transactions roll a failing purchase back
+  alone (`purchase.finalization_failed`, then the next one), and the row lock plus the status guard stop two sweeps from
+  confirming the same purchase.
+- **Unrecorded charge.** If the recording `UPDATE` fails too, the original error is rethrown (500, no internals) and
+  `purchase.charge_unrecorded` is logged at error level with the purchase id and folio. Such a purchase is
+  indistinguishable from a request still in flight until it expires. To reconcile, look the charge up at the gateway by
+  the stable key `purchase:<purchase id>`.
+- **Shutdown.** `onModuleDestroy` stops the timer and awaits the tick in flight (at most 10 s), so closing the
+  application no longer closes the database under a running tick and logs a spurious `reservation.expiry_failed`.
+
+**Consequences.** A paid purchase is finalized within about a minute of the failure once the database recovers, and
+stays reserved until then. A purchase that fails to finalize every time keeps its seats and is retried on every tick;
+because the sweep takes the oldest first, a backlog of more than 100 such purchases could starve later ones until they
+are fixed. A purchase confirmed after its `expires_at` shows a `confirmedAt` later than its `expiresAt`.
+
+## ADR-022: Lost acknowledgement, IANA time zones and production gating
+
+**Context.** Three review findings of Phase 8. (1) The late-charge branch of ADR-021 assumed that a failed guarded
+`UPDATE` meant the expiry job had released the seats, but it also fails when Transaction B did commit and only its
+acknowledgement was lost (a connection dropped after COMMIT). (2) `Intl.DateTimeFormat` accepts UTC offsets such as
+`+05:00`, which PostgreSQL reads with POSIX sign semantics (reversed). (3) The only payment gateway is a simulation and
+the seed creates a cashier with a known key, and both ran in any environment without a word.
+
+**Decision.**
+
+- **Reload, then branch.** When recording the charge matches no `PENDING_PAYMENT` row, the purchase is read back and its
+  real status decides:
+
+  | Status found      | Meaning                                               | Answer                                       |
+  | ----------------- | ----------------------------------------------------- | -------------------------------------------- |
+  | `CONFIRMED`       | Transaction B committed, the acknowledgement was lost | 201 with tickets, `purchase.confirmed`       |
+  | `PENDING_PAYMENT` | Another writer already recorded the payment           | 202, the finalization sweep completes it     |
+  | `EXPIRED`         | The expiry job released the seats first (late charge) | 409 `PURCHASE_EXPIRED`, `refund_required`    |
+  | `PAYMENT_FAILED`  | Cannot hold a successful charge: an inconsistency     | Same as `EXPIRED`: refund flag, warning, 409 |
+
+  A paid purchase in a state that cannot be confirmed is flagged for refund and logged instead of ignored or answered
+  with a 500 that invites a retry; the customer is never told "confirmed" without tickets. `PURCHASE_EXPIRED` is reused
+  for the inconsistency because the client action is the same (the sale did not complete, the folio identifies it); the
+  `purchase.refund_required` event carries the evidence. The 201 of the first branch is the answer the request would have
+  had without the connection drop, so tickets are issued once, counters move once and the gateway is charged once.
+
+- **IANA names only.** `BUSINESS_TIMEZONE` is rejected when it starts with `+`, `-` or a digit, the shapes of an offset.
+  No IANA name starts with one of them, and `UTC` and `Etc/GMT+5` stay valid. The message tells the operator to use a name
+  such as `America/Mexico_City`.
+- **`ALLOW_MOCK_PAYMENTS` (default `false`).** The `PAYMENT_GATEWAY` provider is built by a factory that runs the pure
+  `assertMockPaymentsAllowed` on the validated configuration, so with `NODE_ENV=production` the application fails to
+  initialise unless the flag is `true`. Outside production the mock is always allowed. The port and the token are
+  untouched; a real gateway would replace the factory. The message names the variable and holds no secret.
+- **`SEED_DEVELOPMENT_DATA` (default `false`).** `run-seed.ts` logs `seed.skipped` and exits successfully unless it is
+  `true`, and logs the warning `seed.development_data_in_production` (no key material) when it runs with
+  `NODE_ENV=production`. The function-level seed used by the tests is unchanged. The decision is a pure function
+  (`decideSeedRun`).
+- **Compose defaults.** `docker-compose.yml` sets both flags to `true` (`migrate` gets the seed flag, `api` the payment
+  flag), each commented as a local-demo default, so `docker compose up --build` still needs no manual step. The stack
+  runs with `NODE_ENV=production`, so the demo logs the seed warning on purpose.
+
+**Consequences.** The flags stop an accidental production start with simulated payments or demo data; they do not make
+the mock safe: with `ALLOW_MOCK_PAYMENTS=true` the API takes simulated payments, and there is still no real payment
+provider. A deployment that keeps the compose defaults is the residual risk, now announced by a log line. Existing
+`.env` files and deployments that relied on the old implicit seed must set `SEED_DEVELOPMENT_DATA=true`.

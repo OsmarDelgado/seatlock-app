@@ -201,6 +201,15 @@ check happens in the conditional UPDATE. No transaction is ever open during the 
 - **DECLINED:** `status='PAYMENT_FAILED'` (same status guard) + release `reserved_count` → **402 PAYMENT_DECLINED**.
 - **UNKNOWN:** only `payment_result='UNKNOWN'`; the reservation is held until `expires_at` → **202**.
 
+**Deferred confirmation.** If the SUCCEEDED confirmation transaction throws (any error other than the 0-row case above),
+the charge is recorded with one guarded autocommit statement outside it (`payment_result='SUCCEEDED'`,
+`payment_reference`, `WHERE status='PENDING_PAYMENT'`), a `purchase.confirmation_deferred` warning is logged and the
+answer is **202** with the pending purchase (replays answer 202 too). A sweep (`finalizeCharged`, run first in every job
+tick) then confirms each `PENDING_PAYMENT` + `SUCCEEDED` purchase with the same confirmation step, regardless of
+`expires_at`, in one short transaction per purchase (`FOR UPDATE SKIP LOCKED`; a failure is logged as
+`purchase.finalization_failed` and skipped). If even the recording fails, the original error is a 500 and
+`purchase.charge_unrecorded` is logged for manual reconciliation by the gateway key `purchase:<id>`.
+
 ### Idempotency resolution (when the INSERT did not insert)
 Read the existing purchase by (scope, key):
 - Different `request_hash` → **422 IDEMPOTENCY_KEY_REUSED**.
@@ -212,7 +221,8 @@ Read the existing purchase by (scope, key):
 ### Reservation expiry
 `ReservationExpiryJob` every 60 s (can be disabled with `JOBS_ENABLED=false`). Logic lives in a service method
 `expireStale(now: Date)` that tests call directly. In one transaction:
-`SELECT id FROM purchases WHERE status='PENDING_PAYMENT' AND expires_at < $now ORDER BY expires_at LIMIT 100 FOR UPDATE SKIP LOCKED`,
+`SELECT id FROM purchases WHERE status='PENDING_PAYMENT' AND expires_at < $now AND payment_result IS DISTINCT FROM 'SUCCEEDED' ORDER BY expires_at LIMIT 100 FOR UPDATE SKIP LOCKED`
+(a purchase whose charge succeeded is never expired; the finalization sweep confirms it),
 then for each one `status='EXPIRED'` and release `reserved_count` per item (sorted by tier_id).
 
 ### Simulated payment
@@ -226,7 +236,9 @@ charge counter for tests. `PurchasesService` depends only on the port, never on 
 Variables (validated at startup, with defaults in `.env.example`):
 `RESERVATION_TTL_SECONDS=600`, `SALES_CUTOFF_MINUTES=30`, `MAX_TICKETS_PER_PURCHASE=10`,
 `MAX_ITEMS_PER_PURCHASE=5`, `PAYMENT_TIMEOUT_MS=5000`, `DEFAULT_CURRENCY=MXN`, `DB_POOL_MAX=20`,
-`JOBS_ENABLED=true`, `THROTTLE_ENABLED=true`, `BUSINESS_TIMEZONE=America/Mexico_City`.
+`JOBS_ENABLED=true`, `THROTTLE_ENABLED=true`, `BUSINESS_TIMEZONE=America/Mexico_City` (an IANA name, never a UTC offset),
+`ALLOW_MOCK_PAYMENTS=false` (with `NODE_ENV=production` the API refuses to start unless it is `true`),
+`SEED_DEVELOPMENT_DATA=false` (the seed script does nothing unless it is `true`).
 
 - Sum of quantities per purchase ≤ `MAX_TICKETS_PER_PURCHASE` (validated in the service). No repeated `tierCode` in `items` (400).
 - Search by `date`: local Mexico day →
@@ -339,7 +351,7 @@ Idempotent (`ON CONFLICT DO NOTHING`, fixed UUIDs). **Dates relative to `now()`*
 the past whenever it runs. Include: 3 routes, ~6 trips with 2 tiers (`GENERAL`, `PREFERRED`);
 one tier with capacity 2 (sold-out scenario); one trip inside the sales cutoff (`TRIP_NOT_ON_SALE` scenario);
 one `CANCELLED` trip; a development cashier whose plaintext API key comes from `SEED_POS_API_KEY` (dev value in
-`.env.example`, clearly marked).
+`.env.example`, clearly marked). The seed script runs only when `SEED_DEVELOPMENT_DATA=true`.
 
 ## 12. Tests
 
