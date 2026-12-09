@@ -11,7 +11,7 @@ import { createTestDataSource, truncateAllTables } from '../helpers/database.js'
 import { insertTripWithTiers, minutesFromNow } from '../helpers/fixtures.js';
 import { postLookup, postPurchase, purchaseBody, tierCounters } from '../helpers/purchases.js';
 
-const BUYER_EMAIL = 'osmar@gmail.com';
+const BUYER_EMAIL = 'maria@example.com';
 
 interface IdRow {
     id: string;

@@ -7,7 +7,7 @@ import { createTestApp } from '../helpers/create-test-app.js';
 import { postLookup, postPosPurchase, postPurchase } from '../helpers/purchases.js';
 
 const PROBLEM_JSON = /^application\/problem\+json/;
-const LOOKUP_BODY = { folio: 'SLK-AAAA-BBBB-CCCC', email: 'osmar@gmail.com' };
+const LOOKUP_BODY = { folio: 'SLK-AAAA-BBBB-CCCC', email: 'maria@example.com' };
 
 /**
  * The E2E environment turns throttling off (`THROTTLE_ENABLED=false`) so the other suites are never limited.

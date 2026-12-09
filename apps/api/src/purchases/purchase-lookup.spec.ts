@@ -13,6 +13,6 @@ describe('normalizeLookupFolio', () => {
 
 describe('normalizeLookupEmail', () => {
     it('trims and lower-cases the email', () => {
-        expect(normalizeLookupEmail('  Osmar@Gmail.COM ')).toBe('osmar@gmail.com');
+        expect(normalizeLookupEmail('  Maria@Example.COM ')).toBe('maria@example.com');
     });
 });

@@ -24,7 +24,7 @@ import {
 const ANA_KEY = 'ana-pos-key-0123456789';
 const BEA_KEY = 'bea-pos-key-9876543210';
 const INACTIVE_KEY = 'inactive-pos-key-0000';
-const BUYER_EMAIL = 'Osmar@Gmail.com';
+const BUYER_EMAIL = 'Maria@Example.com';
 const UNKNOWN_FOLIO = 'SLK-0000-0000-0000';
 
 interface PurchaseBody {
@@ -172,7 +172,7 @@ describe('POS purchases', () => {
                 status: 'CONFIRMED',
                 channel: 'POS',
                 cashier: { id: anaId, name: 'Ana' },
-                buyer: { name: 'Osmar Medina', email: 'osmar@gmail.com' },
+                buyer: { name: 'Maria Lopez', email: 'maria@example.com' },
                 totalCents: 90000,
             });
             expect(body.tickets).toHaveLength(2);
@@ -185,7 +185,7 @@ describe('POS purchases', () => {
                 channel: 'POS',
                 cashier_id: anaId,
                 idempotency_scope: `pos:${anaId}`,
-                buyer_email: 'osmar@gmail.com',
+                buyer_email: 'maria@example.com',
             });
             expect(chargesMade()).toBe(1);
         });
@@ -326,7 +326,7 @@ describe('POS purchases', () => {
                 const response = await postPosPurchase(
                     app,
                     ANA_KEY,
-                    purchaseBody(tripId, { buyer: { name: 'Osmar', email: 'not-an-email' } }),
+                    purchaseBody(tripId, { buyer: { name: 'Maria', email: 'not-an-email' } }),
                 );
 
                 expect(response.status).toBe(400);
@@ -443,7 +443,7 @@ describe('POS purchases', () => {
                 status: 'CONFIRMED',
                 channel: 'POS',
                 cashier: { id: anaId, name: 'Ana' },
-                buyer: { name: 'Osmar Medina', email: 'osmar@gmail.com' },
+                buyer: { name: 'Maria Lopez', email: 'maria@example.com' },
             });
             expect((response.body as PurchaseBody).tickets).toHaveLength(2);
         });
@@ -501,7 +501,7 @@ describe('POS purchases', () => {
         it('never leaks a POS purchase through the public lookup, even with a buyer email recorded', async () => {
             const sold = await sellAs(ANA_KEY);
             const [stored] = await storedPurchases();
-            expect(stored.buyer_email).toBe('osmar@gmail.com');
+            expect(stored.buyer_email).toBe('maria@example.com');
 
             const lookup = await postLookup(app, { folio: sold.folio, email: BUYER_EMAIL });
 
@@ -552,8 +552,8 @@ describe('POS purchases', () => {
             for (const secret of [
                 ANA_KEY,
                 hashPosKey(ANA_KEY),
-                'osmar@gmail.com',
-                'osmar medina',
+                'maria@example.com',
+                'maria lopez',
                 'tok_success',
                 'tok_timeout',
             ]) {

@@ -248,7 +248,7 @@ Variables (validated at startup, with defaults in `.env.example`):
 - Folio: `SLK-` + 12 Crockford Base32 characters in 3 groups (`SLK-7K3M-Q9XD-2HPA`), using `crypto.randomInt`.
   Ticket code: 16 Crockford Base32 characters. Never sequential.
 - Web lookup: the normalized email must match; unknown folio or wrong email → **the same 404**.
-  Response with masked buyer (`Os*** M.`, `o***@gmail.com`).
+  Response with masked buyer (`Ma*** L.`, `m***@example.com`).
 - POS sales may be anonymous; they are only retrievable, by the cashier who made them, through the authenticated `GET /pos/purchases/:folio`.
 
 ## 8. Architecture rules

@@ -106,7 +106,7 @@ describe('POST /api/purchases', () => {
                 ],
                 totalCents: 90000,
                 currency: 'MXN',
-                buyer: { name: 'Os*** M.', email: 'o***@gmail.com' },
+                buyer: { name: 'Ma*** L.', email: 'm***@example.com' },
             });
             expect(body.folio).toMatch(FOLIO_PATTERN);
             expect(body.confirmedAt).not.toBeNull();
@@ -144,13 +144,13 @@ describe('POST /api/purchases', () => {
         it('stores the buyer normalized and the purchase as WEB without a cashier', async () => {
             await postPurchase(
                 app,
-                purchaseBody(tripId, { buyer: { name: '  Osmar Medina ', email: ' Osmar@Gmail.COM ' } }),
+                purchaseBody(tripId, { buyer: { name: '  Maria Lopez ', email: ' Maria@Example.COM ' } }),
             );
 
             const rows: { buyer_name: string; buyer_email: string; channel: string; cashier_id: string | null }[] =
                 await dataSource.query(`SELECT buyer_name, buyer_email, channel, cashier_id FROM purchases`);
             expect(rows).toEqual([
-                { buyer_name: 'Osmar Medina', buyer_email: 'osmar@gmail.com', channel: 'WEB', cashier_id: null },
+                { buyer_name: 'Maria Lopez', buyer_email: 'maria@example.com', channel: 'WEB', cashier_id: null },
             ]);
         });
     });
@@ -342,7 +342,7 @@ describe('POST /api/purchases', () => {
             ['a fractional quantity', { items: [{ tierCode: 'GENERAL', quantity: 1.5 }] }],
             ['a string quantity', { items: [{ tierCode: 'GENERAL', quantity: '1' }] }],
             ['a missing buyer', { buyer: undefined }],
-            ['an invalid email', { buyer: { name: 'Osmar', email: 'nope' } }],
+            ['an invalid email', { buyer: { name: 'Maria', email: 'nope' } }],
             ['an empty buyer name', { buyer: { name: '   ', email: 'o@example.com' } }],
             ['a missing payment token', { payment: {} }],
             ['an over-long tier code', { items: [{ tierCode: 'X'.repeat(21), quantity: 1 }] }],

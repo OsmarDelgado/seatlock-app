@@ -272,7 +272,7 @@ timeouts and the old `status` extension are handled.
   no adapter types are involved.
 - **Headers on errors.** `DomainError` takes an optional `headers` argument (`Retry-After`, `Idempotent-Replayed`);
   the problem filter sets them through `HttpAdapterHost`. Reserved problem members still win over extensions.
-- **Masked buyer.** The web representation always carries the buyer masked (`Os*** M.`, `o***@gmail.com`, from
+- **Masked buyer.** The web representation always carries the buyer masked (`Ma*** L.`, `m***@example.com`, from
   `buyer-masking.ts`); the clear text is stored but never returned on this channel. POS will unmask in its own
   representation.
 - **Charge timeout.** `withTimeout` races the gateway against `PAYMENT_TIMEOUT_MS` and always clears its timer. A
