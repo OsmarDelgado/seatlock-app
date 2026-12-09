@@ -324,3 +324,36 @@ UPDATE SKIP LOCKED`), marks them EXPIRED and releases their seats. Overlapping r
 
 **Consequences.** A SUCCEEDED charge after the expiry needs a manual or batch refund; nothing refunds it yet (README
 risks, Phase 8). The 100-purchase batch means a very large backlog takes several runs of the minute-level job.
+
+## ADR-016: Web frontend decisions
+
+**Context.** Phase 5 adds a React client (no UI library) on top of an API whose payment gateway is simulated and
+whose web channel has no resource addressable by folio alone. Several behaviours had to be chosen on the client.
+
+**Decision.**
+
+- **Sandbox payment.** There is no card form. Checkout offers a labelled "Test payment (sandbox)" choice that maps to
+  `tok_success`, `tok_declined` or `tok_timeout`, so every payment branch can be driven from the UI.
+- **Key per attempt.** One `Idempotency-Key` (`crypto.randomUUID()`) is created per checkout attempt and reused for
+  retries of the same cart, buyer and payment token (network error, 202, in-use conflict). Any change to the request
+  body creates a new key, so the API never sees one key with two different bodies (422).
+- **Polling policy.** After a 202 the result page calls `POST /purchases/lookup` every 5 s, at most 6 times (first
+  check after 5 s, last at 30 s), inside the 10/min lookup limit, and stops when the purchase leaves
+  `PENDING_PAYMENT`. A network error, 5xx or unexpected 404 only skips that tick; 429 stops polling. When it gives
+  up, the page shows "We are confirming your payment; check your folio later.", the folio, a "Check now" button
+  (one more lookup) and a link to `/lookup?folio=<folio>`. The policy is a pure module with injected lookup, wait
+  and abort signal; leaving the page aborts it.
+- **No PII persistence.** The buyer email lives only in component state and router state. It is never put in a URL
+  and never written to `localStorage` or `sessionStorage`; only the folio, which is not a secret on its own, may
+  appear in `?folio=`.
+- **Router-state handoff.** Checkout navigates (with `replace`) to `/purchases/result` carrying the outcome and the
+  email in router state, because the web channel cannot fetch a purchase by folio alone. State survives a reload of
+  the tab; opening the page without it shows a pointer to `/lookup` instead of failing.
+- **One not-found message.** The lookup page shows the same text for an unknown folio and a wrong email, mirroring the
+  API's identical 404.
+- **Tests without jsdom.** Web tests run in Vitest's node environment and cover pure modules only (formatting,
+  error copy, cart and idempotency state, polling, lookup validation). Rendering and focus behaviour are checked by
+  running the Docker stack, which avoids a DOM test toolchain for a small client.
+
+**Consequences.** The email must be re-entered on `/lookup` after the gave-up link, by design. Component behaviour
+(focus, aria-live) has no automated test.

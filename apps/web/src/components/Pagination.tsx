@@ -1,0 +1,36 @@
+import { Link } from 'react-router';
+
+interface PaginationProps {
+    page: number;
+    pageCount: number;
+    /** Query string (with `?`) of the given page, so the links keep every other filter. */
+    hrefForPage: (page: number) => string;
+}
+
+export function Pagination({ page, pageCount, hrefForPage }: PaginationProps) {
+    return (
+        <nav aria-label="Pagination" className="pagination">
+            {page > 1 ? (
+                <Link to={hrefForPage(page - 1)} className="button button--secondary" rel="prev">
+                    Previous
+                </Link>
+            ) : (
+                <span className="button button--secondary button--disabled" aria-disabled="true">
+                    Previous
+                </span>
+            )}
+            <span className="pagination__status" aria-live="polite">
+                Page {page} of {pageCount}
+            </span>
+            {page < pageCount ? (
+                <Link to={hrefForPage(page + 1)} className="button button--secondary" rel="next">
+                    Next
+                </Link>
+            ) : (
+                <span className="button button--secondary button--disabled" aria-disabled="true">
+                    Next
+                </span>
+            )}
+        </nav>
+    );
+}
