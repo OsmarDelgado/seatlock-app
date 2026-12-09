@@ -1,55 +1,80 @@
 # Seatlock
 
-Seatlock sells travel tickets with limited capacity. Travellers search trips, pick a quantity per ticket tier,
-pay through a simulated payment provider and receive a unique folio and ticket codes they can look up later. A
-single `docker compose up` starts the database, the API and the web client.
+Seatlock sells travel tickets with limited capacity through two channels: a self-service web client and a point of
+sale (POS) operated by cashiers. Travellers search trips, pick a quantity per ticket tier, pay through a simulated
+payment provider and receive a unique folio and ticket codes they can look up later. PostgreSQL owns the inventory, so
+concurrent buyers cannot oversell a trip. A single `docker compose up` starts the database, the API and the web client.
 
-Three guarantees drive the design:
+Three guarantees drive the design, and all three are enforced in code and covered by tests:
 
-| Guarantee                    | How it is enforced                                                                                                                                                       | Details                                           |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------- |
-| Never oversell               | A conditional `UPDATE` reserves seats and a `CHECK (reserved_count + sold_count <= capacity)` backs it up. Lock order is fixed, so concurrent purchases cannot deadlock. | [How a purchase works](#how-a-purchase-works)     |
-| Never charge twice           | Every purchase needs an `Idempotency-Key`; a repeated key replays the stored result and never reaches the payment provider. The provider call also carries a stable key. | [Idempotency resolution](#idempotency-resolution) |
-| Never lock inventory forever | Reservations carry an `expires_at` and `ReservationExpiryJob` runs `expireStale()` every minute and releases stale ones (when `JOBS_ENABLED=true`).                      | [Reservation expiry](#reservation-expiry)         |
-
-> **Current status.** The web channel is complete: search, purchase, lookup by folio, and a React client. The
-> point-of-sale (POS) channel is complete too: the API (`POST /pos/purchases`, `GET /pos/purchases/:folio`) and the
-> cashier screen at `/pos`.
-
-## Contents
-
-1. [Quick start](#quick-start)
-2. [Development setup](#development-setup)
-3. [Try the API with curl](#try-the-api-with-curl)
-4. [Architecture](#architecture)
-5. [Data model](#data-model)
-6. [How a purchase works](#how-a-purchase-works)
-7. [Inventory invariant](#inventory-invariant)
-8. [API reference](#api-reference)
-9. [Configuration](#configuration)
-10. [Decisions](#decisions)
-11. [Assumptions and edge cases](#assumptions-and-edge-cases)
-12. [Testing](#testing)
-13. [Security and privacy](#security-and-privacy)
-14. [Known limitations and risks](#known-limitations-and-risks)
-15. [Roadmap](#roadmap)
-16. [Contributing](#contributing)
+| Guarantee                    | How it is enforced                                                                                                                                                                                                 | Details                                           |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------- |
+| Never oversell               | A conditional `UPDATE` reserves seats and a `CHECK (reserved_count + sold_count <= capacity)` backs it up. Lock order is fixed, so concurrent purchases cannot deadlock.                                           | [How a purchase works](#how-a-purchase-works)     |
+| Never charge twice           | Every purchase needs an `Idempotency-Key`; a repeated key replays the stored result and never reaches the payment provider. The provider call also carries a stable key. No transaction is open during the charge. | [Idempotency resolution](#idempotency-resolution) |
+| Never lock inventory forever | Every reservation has an `expires_at`. `ReservationExpiryJob` runs every 60 seconds and releases stale holds; a purchase that was charged but not confirmed is finalized by a sweep instead of expired.            | [Reservation expiry](#reservation-expiry)         |
 
 ## Quick start
 
 Prerequisite: Docker with the Compose plugin. Nothing else is needed.
 
-```bash
-git clone https://github.com/OsmarDelgado/seatlock-app.git seatlock && cd seatlock
-docker compose up --build
-```
+1. Clone and start the stack (the first build takes a few minutes):
 
-Then open <http://localhost:3000>. When the `api` container reports `healthy`, this also answers:
+   ```bash
+   git clone https://github.com/OsmarDelgado/seatlock-app.git seatlock && cd seatlock
+   docker compose up --build
+   ```
 
-```bash
-curl http://localhost:3000/api/health
-# {"status":"ok","db":"up"}
-```
+2. Open <http://localhost:3000>, search a trip, and choose "Approve payment" as the sandbox outcome. Cashiers use
+   <http://localhost:3000/pos> with the development key `dev-pos-key-change-me-0001` (local use only).
+3. Confirm the API is healthy once the `api` container reports `healthy`:
+
+   ```bash
+   curl http://localhost:3000/api/health
+   # {"status":"ok","db":"up"}
+   ```
+
+Walkthroughs of the screens and of the API with `curl` follow in [Using the app](#using-the-app) and
+[Try the API with curl](#try-the-api-with-curl).
+
+## Where to look
+
+| To see                          | Open                                                                                                                                                                          |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The purchase flow               | [`apps/api/src/purchases/purchases.service.ts`](apps/api/src/purchases/purchases.service.ts)                                                                                  |
+| The concurrency tests           | [`purchases-concurrency.e2e-spec.ts`](apps/api/test/e2e/purchases-concurrency.e2e-spec.ts) and [`purchases-races.e2e-spec.ts`](apps/api/test/e2e/purchases-races.e2e-spec.ts) |
+| The schema and its constraints  | [`apps/api/src/database/migrations/`](apps/api/src/database/migrations/1796601600000-initial-schema.ts)                                                                       |
+| Why things are the way they are | [`docs/decisions.md`](docs/decisions.md) (22 short decision records)                                                                                                          |
+| The audit of the rules          | [`docs/hardening-checklist.md`](docs/hardening-checklist.md)                                                                                                                  |
+| Engineering rules               | [`CLAUDE.md`](CLAUDE.md)                                                                                                                                                      |
+
+> **Current status.** Implemented: the web channel (search, purchase, lookup by folio, React client), the POS channel
+> (`POST /pos/purchases`, `GET /pos/purchases/:folio` and the cashier screen at `/pos`), the scheduled expiry job, the
+> charge-finalization sweep and the hardening items (rate limits, body limit, production gating of the mock gateway and
+> the seed, Swagger outside production only). Not implemented: a real payment provider (the gateway is a simulation),
+> refunds, confirmation email and cancellations; see [Known limitations](#known-limitations-and-risks) and the
+> [Roadmap](#roadmap).
+
+## Contents
+
+1. [Quick start](#quick-start)
+2. [Using the app](#using-the-app)
+3. [Development setup](#development-setup)
+4. [Try the API with curl](#try-the-api-with-curl)
+5. [Architecture](#architecture)
+6. [Data model](#data-model)
+7. [How a purchase works](#how-a-purchase-works)
+8. [Inventory invariant](#inventory-invariant)
+9. [API reference](#api-reference)
+10. [Configuration](#configuration)
+11. [Decisions](#decisions)
+12. [Assumptions and edge cases](#assumptions-and-edge-cases)
+13. [Testing](#testing)
+14. [Security and privacy](#security-and-privacy)
+15. [Known limitations and risks](#known-limitations-and-risks)
+16. [Roadmap](#roadmap)
+17. [Contributing](#contributing)
+
+## Using the app
 
 What starts, in order:
 
@@ -69,7 +94,7 @@ The web app flow:
 
 1. **Search** (`/`): filter by origin, destination and date.
 2. **Trip** (`/trips/:id`): see tiers, prices and live availability, choose quantities, enter buyer data and pick a
-   sandbox payment outcome (success, declined or slow).
+   sandbox payment outcome (approve, decline or no response from the provider).
 3. **Result** (`/purchases/result`): folio and ticket codes. A slow payment shows "pending" and the page polls
    every 5 seconds, up to 30 seconds.
 4. **Lookup** (`/lookup`): find a purchase later with its folio and the buyer email.
@@ -301,8 +326,9 @@ development the Vite dev server plays the role of nginx.
 | Path                             | Contents                                                                                        |
 | -------------------------------- | ----------------------------------------------------------------------------------------------- |
 | `apps/api/src/trips/`            | Trip search, detail and availability (controller, service, repository, DTOs, entities)          |
-| `apps/api/src/purchases/`        | Purchase creation, idempotency, lookup, pricing, inventory, reservation expiry                  |
+| `apps/api/src/purchases/`        | Web and POS purchases, idempotency, lookup, pricing, inventory, expiry job, finalization sweep  |
 | `apps/api/src/payments/`         | `PaymentGateway` port and the mock implementation                                               |
+| `apps/api/src/auth/`             | POS API key guard and the cashier repository                                                    |
 | `apps/api/src/common/`           | `DomainError`, problem+json filter, request id, structured log events, code generator           |
 | `apps/api/src/config/`           | Environment validation (fail fast at startup)                                                   |
 | `apps/api/src/database/`         | Handwritten SQL migrations, the development seed and their runners                              |
@@ -310,8 +336,9 @@ development the Vite dev server plays the role of nginx.
 | `apps/api/test/`                 | End-to-end suites and their helpers                                                             |
 | `apps/web/src/`                  | React client: `pages/`, `components/`, `checkout/`, `pos/`, `hooks/`, `api/`, `lib/`, `styles/` |
 | `apps/web/nginx.conf`            | nginx: SPA fallback, `/api/` proxy, security headers                                            |
-| `docs/decisions.md`              | Architecture decision records                                                                   |
+| `docs/`                          | `decisions.md` (architecture decision records) and `hardening-checklist.md` (audit evidence)    |
 | `docker-compose.yml`, `.dev.yml` | Full stack; development override that publishes PostgreSQL on `127.0.0.1:5432`                  |
+| `docker/postgres/init/`          | Creates the `seatlock_test` database next to `seatlock`                                         |
 | `.github/workflows/ci.yml`       | Continuous integration                                                                          |
 
 ### Layering rules
@@ -452,7 +479,7 @@ sequenceDiagram
     C->>A: POST /purchases (Idempotency-Key)
     rect rgb(235, 240, 250)
     Note over A,D: Transaction A (READ COMMITTED)
-    A->>D: INSERT purchase PENDING_PAYMENT ON CONFLICT DO NOTHING
+    A->>D: read the trip, INSERT purchase PENDING_PAYMENT ON CONFLICT DO NOTHING
     A->>D: UPDATE ticket_tiers SET reserved_count += q WHERE available >= q (tiers by id)
     A->>D: INSERT items with frozen prices, set total
     end
@@ -654,7 +681,8 @@ Errors use `application/problem+json` (RFC 9457). `code` is stable and is what c
 
 | `code`                                | HTTP | When                                                                                           |
 | ------------------------------------- | ---- | ---------------------------------------------------------------------------------------------- |
-| `VALIDATION_ERROR`                    | 400  | Invalid input; adds `errors: [{ field, messages }]`                                            |
+| `VALIDATION_ERROR`                    | 400  | Invalid input or malformed JSON; adds `errors: [{ field, messages }]` for field errors         |
+| `REQUEST_REJECTED`                    | 4xx  | Any other framework 4xx (405, 414, 415...), keeping its own status                             |
 | `IDEMPOTENCY_KEY_REQUIRED`            | 400  | Missing `Idempotency-Key` (a malformed one is `VALIDATION_ERROR`)                              |
 | `POS_KEY_REQUIRED`, `POS_KEY_INVALID` | 401  | Missing or unknown `X-POS-Key`                                                                 |
 | `PAYMENT_DECLINED`                    | 402  | Declined; adds `folio` and `purchaseStatus`                                                    |
@@ -667,8 +695,8 @@ Errors use `application/problem+json` (RFC 9457). `code` is stable and is what c
 | `IDEMPOTENCY_KEY_IN_USE`              | 409  | Same key still being processed; retry after 1 second                                           |
 | `PURCHASE_EXPIRED`                    | 409  | The reservation expired before the payment was confirmed                                       |
 | `CONFLICT`                            | 409  | Any other unique violation                                                                     |
-| `IDEMPOTENCY_KEY_REUSED`              | 422  | Same key with a different request                                                              |
 | `PAYLOAD_TOO_LARGE`                   | 413  | JSON body over 16 kB                                                                           |
+| `IDEMPOTENCY_KEY_REUSED`              | 422  | Same key with a different request                                                              |
 | `RATE_LIMITED`                        | 429  | Too many requests                                                                              |
 | `INTERNAL_ERROR`                      | 500  | Unexpected failure; no message, stack or SQL is exposed                                        |
 | `SERVICE_UNAVAILABLE`                 | 503  | `GET /health` when the database does not answer                                                |
@@ -714,7 +742,7 @@ Full text in [`docs/decisions.md`](docs/decisions.md).
 | [001](docs/decisions.md#adr-001-keep-nodeadapter-as-the-http-adapter)                            | Keep `NodeAdapter`; only `main.ts` and the test helper know the adapter                           |
 | [002](docs/decisions.md#adr-002-pnpm-12-build-script-and-release-age-policy)                     | Explicit allow/deny list for dependency build scripts                                             |
 | [003](docs/decisions.md#adr-003-environment-validation-defaults)                                 | DB settings are required; everything else has a safe default                                      |
-| [004](docs/decisions.md#adr-004-health-endpoint-answers-503-through-serviceunavailableexception) | Health keeps a plain JSON contract (superseded in part by 009)                                    |
+| [004](docs/decisions.md#adr-004-health-endpoint-answers-503-through-serviceunavailableexception) | Health 503 through an exception (superseded by 009: now a `SERVICE_UNAVAILABLE` problem)          |
 | [005](docs/decisions.md#adr-005-claudemd-is-excluded-from-prettier)                              | The hand-maintained project guide is excluded from Prettier                                       |
 | [006](docs/decisions.md#adr-006-docker-images-and-the-api-deploy-output)                         | Multi-stage images; the API runtime holds only `dist` and production dependencies                 |
 | [007](docs/decisions.md#adr-007-initial-schema-conventions)                                      | Named constraints, explicit `updated_at` writes, no triggers                                      |
@@ -776,8 +804,9 @@ capacity of 10 (exactly 10 succeed, 10 get 409, no overselling), multi-tier purc
 deadlocks, same-key races that produce a single charge, folio collisions, each payment branch, expiry, lookup and
 throttling. Every suite ends by asserting the [inventory invariant](#inventory-invariant).
 
-Observed locally: `pnpm test` takes a few seconds (about 430 tests); `pnpm test:e2e` takes 25 to 40 seconds with
-PostgreSQL running (`pnpm db:up` first), depending on the machine.
+Last run: `pnpm test` ran 427 tests (186 API in 24 files, 241 web in 19 files) in about 6 seconds; `pnpm test:e2e`
+ran 226 tests in 19 files in about 35 seconds against a local PostgreSQL (`pnpm db:up` first). Expect 25 to 40 seconds
+for the end-to-end suites, depending on the machine.
 
 CI (`.github/workflows/ci.yml`) runs on every pull request and on pushes to `main`. Jobs: `commitlint` (pull
 requests only), `format`, `lint`, `typecheck`, `test` and `test-e2e` (against a `postgres:17-alpine` service).
@@ -815,7 +844,6 @@ Read this before deploying anywhere beyond a local machine.
 | The POS purchase throttle (20 per minute) is keyed by client IP                               | Cashiers sharing one NAT address share one budget, so a busy counter can be answered 429 while others are idle                                                                                            | Key the limit by cashier instead of by IP                           |
 | A client that follows `Location` after a 202 cannot see a stuck `PENDING_PAYMENT` settle      | The expiry job settles an `UNKNOWN` one only after `expires_at` (10 minutes by default); a charged one is finalized within about a minute of the database recovering; the screens stop polling after 30 s | Keep the bounded polling; the folio lookup shows the final state    |
 | Failed `X-POS-Key` attempts are limited only by the global 100 per minute per IP              | Online guessing is slowed, not locked out; there is no per-key backoff or alerting                                                                                                                        | Per-IP failure counters and alerts                                  |
-| The mock gateway remembers idempotency keys in memory                                         | A restart forgets them; only matters for the mock                                                                                                                                                         | Not needed once a real provider is used                             |
 | Seed dates are relative to the first run (`ON CONFLICT DO NOTHING`)                           | On an old volume the seeded trips eventually depart in the past                                                                                                                                           | `docker compose down -v` to refresh                                 |
 | Tiers of one trip with different currencies                                                   | The schema allows it; a purchase across them fails with a 500                                                                                                                                             | Constrain currency per trip or support mixed currencies             |
 | The API trusts `X-Forwarded-For` from loopback and private addresses                          | A client that can reach the API directly on a private network could spoof its IP for rate limiting                                                                                                        | Keep the API unpublished (as compose does) or narrow the trust list |
@@ -827,15 +855,17 @@ Read this before deploying anywhere beyond a local machine.
 
 ## Roadmap
 
-Planned, in rough order. None of this exists yet.
+Not implemented yet, in rough order. The items listed under Current status at the top are already built.
 
 | Item                      | Notes                                                                                                                           |
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| Production hardening      | Review proxy trust (the other hardening items are done)                                                                         |
-| UUIDv7 primary keys       | Native `uuidv7()` needs PostgreSQL 18; on 17, generate in the application. Replace `@IsUUID('4')` with a version-agnostic check |
+| Real payment provider     | Implement `PaymentGateway` (the port is ready) and drop `ALLOW_MOCK_PAYMENTS`                                                   |
+| Refund and reconciliation | Process `refund_required` purchases; reconcile unknown payments and unrecorded charges with the provider                        |
+| Per-cashier throttling    | Key the purchase limit by cashier instead of by IP; add per-IP failure counters for `X-POS-Key`                                 |
 | Safer lookup              | One-time code or magic link instead of folio plus email                                                                         |
 | Confirmation email        | Sent from a transactional outbox so a purchase and its notification cannot diverge                                              |
-| Refund and reconciliation | Process `refund_required` purchases, reconcile unknown payments and unrecorded charges with the provider                        |
+| UUIDv7 primary keys       | Native `uuidv7()` needs PostgreSQL 18; on 17, generate in the application. Replace `@IsUUID('4')` with a version-agnostic check |
+| Proxy trust review        | Narrow the trusted proxy list for the deployment topology                                                                       |
 | OpenAPI export            | Publish the Swagger document as a build artifact                                                                                |
 
 ## Contributing
