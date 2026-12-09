@@ -154,8 +154,8 @@ RFC 9457 `type`.
   message. Validation errors add an `errors` extension `[{ field, messages }]` with dotted paths and
   class-validator's default messages, which never contain the rejected value.
 - Reserved members (`type`, `title`, `status`, `code`, `detail`, `requestId`) always win over extensions. Section 5
-  lists a `status` extension for `PAYMENT_DECLINED`, which collides with the RFC `status` member: Phase 3 must name
-  it differently (e.g. `purchaseStatus`).
+  lists a `status` extension for `PAYMENT_DECLINED`, which collides with the RFC `status` member: Phase 3 names
+  it `purchaseStatus` (ADR-014).
 - 500s are logged with event `http.internal_error`, the `requestId`, the error class name and, for Postgres, the
   SQLSTATE and constraint name. Messages and stacks are not logged because they can hold SQL or input values.
 - `X-Request-Id` is honored when it matches `^[A-Za-z0-9._-]{1,64}$`, otherwise replaced by `randomUUID()`. The id is
@@ -248,3 +248,45 @@ request hash, but not where the payment timeout lives, how tests force a repeate
 
 **Consequences.** Swapping the mock for a real provider touches only `PaymentsModule`. Changing the canonical form
 changes every hash, so it would break replays of in-flight keys and must be treated as a migration.
+
+## ADR-014: Web purchase flow decisions
+
+**Context.** CLAUDE.md section 6 fixes the transactions, but a few choices around them were open: the clock of the
+sales cutoff, how a handler answers 201 or 202 and sets headers on errors, what the web channel may reveal, and how
+timeouts and the old `status` extension are handled.
+
+**Decision.**
+
+- **One clock.** The trip is read with the database `now()`, and `isSalesOpen` is evaluated against it, the same clock
+  that stamps `expires_at`. The service clock is never used inside the purchase transaction, so the cutoff and the
+  reservation expiry cannot disagree when the API and database clocks drift.
+- **Trip before INSERT.** The trip is looked up (404) before the purchase INSERT because its foreign key would
+  otherwise fail with a 500. The sales-window check runs after the INSERT, so replaying a key whose trip has since
+  closed still returns the original purchase instead of `TRIP_NOT_ON_SALE`.
+- **Safe placeholder, then resolution.** The first commit rejected a repeated key with `IDEMPOTENCY_KEY_IN_USE` so
+  that nothing could ever charge twice; the next one replaced it with the resolution of section 6 (hash check first,
+  in-use, replay). No state existed in between where a repeated key reached the gateway.
+- **Status through a web `Response`.** Nest sets the status from `@HttpCode` after interceptors run, so neither an
+  interceptor nor the handler return value can pick 201 or 202 per result. The controller returns a web-standard
+  `Response` (status, `Idempotent-Replayed` and JSON body), which Nest sends as is on any adapter. No `@Res()` and
+  no adapter types are involved.
+- **Headers on errors.** `DomainError` takes an optional `headers` argument (`Retry-After`, `Idempotent-Replayed`);
+  the problem filter sets them through `HttpAdapterHost`. Reserved problem members still win over extensions.
+- **Masked buyer.** The web representation always carries the buyer masked (`Os*** M.`, `o***@gmail.com`, from
+  `buyer-masking.ts`); the clear text is stored but never returned on this channel. POS will unmask in its own
+  representation.
+- **Charge timeout.** `withTimeout` races the gateway against `PAYMENT_TIMEOUT_MS` and always clears its timer. A
+  timeout or a thrown error becomes `UNKNOWN` (202), never a failure; the gateway receives the stable key
+  `purchase:<id>`, so a late charge is still idempotent.
+- **`purchaseStatus`.** The `PAYMENT_DECLINED` extension is `purchaseStatus`, not `status`, which collides with the
+  RFC 9457 member (section 5 and ADR-009 updated).
+- **Tickets.** Codes are inserted with `ON CONFLICT (code) DO NOTHING` and redrawn up to three times, which needs no
+  savepoint. Counters move reserved to sold in tier id order, after the guarded purchase UPDATE, matching the
+  expiry job's lock order (purchase, then tiers).
+- **`UPDATE ... RETURNING`.** TypeORM answers it with `[rows, count]`; `updateReturning` hides that in one place.
+- **Duplicate tier codes** are rejected with 400 before hashing, because the canonical hash sorts by code and could
+  not distinguish two orderings of a repeated one.
+
+**Consequences.** A trip whose tiers use different currencies fails the purchase with a 500; the schema allows it but
+the seed and the API never create one. A web purchase that expires while its charge is in flight answers 409 and keeps
+`refund_required` for a later reconciliation (Phase 3, expiry job).
