@@ -518,3 +518,45 @@ had no timeout while a newer push to `main` could cancel the run of the previous
 **Consequences.** Seats held by an `UNKNOWN` payment come back within about a minute of `expires_at`. A process with
 `JOBS_ENABLED=false` never expires anything; with several API replicas every one runs the job, which is safe but
 redundant. The 413 detail text says 16 kB, a number repeated in `nginx.conf` and in the API body limit.
+
+## ADR-021: Charge reconciliation
+
+**Context.** Transaction B can fail after the gateway answered `SUCCEEDED` (database error, deadlock, ticket-issue
+failure). The customer was charged, but the purchase stayed `PENDING_PAYMENT` with no result: the API answered 500,
+replays answered `IDEMPOTENCY_KEY_IN_USE`, and the expiry job would later expire it with no trace of the charge.
+
+**Decision.**
+
+- **Defer, do not fail.** When the confirmation transaction throws, one guarded autocommit `UPDATE` outside it records
+  `payment_result = 'SUCCEEDED'` and the gateway reference (`WHERE status = 'PENDING_PAYMENT'`). The purchase keeps its
+  seats and the answer is 202 with the pending representation, with a `purchase.confirmation_deferred` warning (error
+  type only: no message, stack or SQL). One service path serves both channels.
+- **Why 202.** The money is taken and the purchase will be finalized, so 500 would tell the customer to retry a sale
+  that already happened, and 201 would promise tickets that do not exist yet. 202 already means "accepted, settling" to
+  both clients, which poll. A replay of the same key answers 202 as well: a non-null `payment_result` is not "still
+  charging", and no replay ever reaches the gateway.
+- **Finalization sweep.** `ChargeFinalizationService.finalizeCharged()` runs first in every job tick (same cap as the
+  expiry) and confirms `PENDING_PAYMENT` purchases with `payment_result = 'SUCCEEDED'` through the same
+  `PurchaseConfirmationService` step the request path uses. It confirms them **regardless of `expires_at`**: the seats
+  are still reserved (nothing released them) and the customer paid, so refusing the sale because a clock ran out would
+  turn a recoverable delay into a refund.
+- **Expiry never expires a paid purchase.** `expireStale` excludes `payment_result = 'SUCCEEDED'` in its lock query and
+  in `markExpired`. The in-flight race keeps its semantics: while a charge is in flight the result is not recorded yet,
+  so expiry may still win and the late success becomes `refund_required` (ADR-015).
+- **Per-purchase isolation.** The sweep reads a bounded batch without locks, then confirms each purchase in its own short
+  transaction that re-selects its row `FOR UPDATE SKIP LOCKED`. One transaction for the whole batch would hold every tier
+  row it touched until the end, in purchase order instead of tier id order, and could deadlock with a purchase request. A
+  savepoint per purchase keeps the outer locks, so it does not help. Separate transactions roll a failing purchase back
+  alone (`purchase.finalization_failed`, then the next one), and the row lock plus the status guard stop two sweeps from
+  confirming the same purchase.
+- **Unrecorded charge.** If the recording `UPDATE` fails too, the original error is rethrown (500, no internals) and
+  `purchase.charge_unrecorded` is logged at error level with the purchase id and folio. Such a purchase is
+  indistinguishable from a request still in flight until it expires. To reconcile, look the charge up at the gateway by
+  the stable key `purchase:<purchase id>`.
+- **Shutdown.** `onModuleDestroy` stops the timer and awaits the tick in flight (at most 10 s), so closing the
+  application no longer closes the database under a running tick and logs a spurious `reservation.expiry_failed`.
+
+**Consequences.** A paid purchase is finalized within about a minute of the failure once the database recovers, and
+stays reserved until then. A purchase that fails to finalize every time keeps its seats and is retried on every tick;
+because the sweep takes the oldest first, a backlog of more than 100 such purchases could starve later ones until they
+are fixed. A purchase confirmed after its `expires_at` shows a `confirmedAt` later than its `expiresAt`.

@@ -465,6 +465,7 @@ sequenceDiagram
             A->>D: record payment_result UNKNOWN, keep the hold
             A-->>C: 202 PENDING_PAYMENT
         end
+        Note over A,D: if Transaction B fails after SUCCEEDED, the charge is recorded<br/>(payment_result SUCCEEDED), the hold is kept, the answer is 202<br/>and the finalization sweep confirms the purchase later
         end
     end
 ```
@@ -479,6 +480,10 @@ Why this is safe:
   purchases never deadlock.
 - **Unknown is not failed.** A gateway timeout or error is `UNKNOWN`: the seats stay held and the purchase stays
   `PENDING_PAYMENT` instead of being released while a charge may still land.
+- **A paid purchase is never lost.** If Transaction B fails after the gateway took the money, the charge is recorded
+  with one separate statement, the seats stay reserved and the answer is 202. The finalization sweep then confirms the
+  purchase and issues its tickets, even past `expires_at`, and the expiry never expires it
+  ([ADR-021](docs/decisions.md#adr-021-charge-reconciliation)).
 - **Settlement is guarded.** Transaction B updates the purchase only `WHERE status = 'PENDING_PAYMENT'`, so a
   purchase that expired meanwhile is never confirmed over released seats.
 - **Folio collisions.** The purchase `INSERT` runs inside a `SAVEPOINT`; on a folio collision it rolls back to the
@@ -490,14 +495,15 @@ Why this is safe:
 of the canonical request (trip, items sorted by tier code, normalised buyer, payment token). When the insert finds
 an existing row for the key:
 
-| Stored purchase                          | Response                                                |
-| ---------------------------------------- | ------------------------------------------------------- |
-| Different request hash                   | 422 `IDEMPOTENCY_KEY_REUSED`                            |
-| `PENDING_PAYMENT`, no payment result yet | 409 `IDEMPOTENCY_KEY_IN_USE` with `Retry-After: 1`      |
-| `CONFIRMED`                              | 201 with `Idempotent-Replayed: true`                    |
-| `PENDING_PAYMENT` with result `UNKNOWN`  | 202 with `Idempotent-Replayed: true`                    |
-| `PAYMENT_FAILED`                         | 402 `PAYMENT_DECLINED` with `Idempotent-Replayed: true` |
-| `EXPIRED`                                | 409 `PURCHASE_EXPIRED` with `Idempotent-Replayed: true` |
+| Stored purchase                           | Response                                                    |
+| ----------------------------------------- | ----------------------------------------------------------- |
+| Different request hash                    | 422 `IDEMPOTENCY_KEY_REUSED`                                |
+| `PENDING_PAYMENT`, no payment result yet  | 409 `IDEMPOTENCY_KEY_IN_USE` with `Retry-After: 1`          |
+| `CONFIRMED`                               | 201 with `Idempotent-Replayed: true`                        |
+| `PENDING_PAYMENT` with result `UNKNOWN`   | 202 with `Idempotent-Replayed: true`                        |
+| `PENDING_PAYMENT` with result `SUCCEEDED` | 202 with `Idempotent-Replayed: true` (finalization pending) |
+| `PAYMENT_FAILED`                          | 402 `PAYMENT_DECLINED` with `Idempotent-Replayed: true`     |
+| `EXPIRED`                                 | 409 `PURCHASE_EXPIRED` with `Idempotent-Replayed: true`     |
 
 ### Reservation expiry
 
@@ -507,11 +513,26 @@ their seats once per tier. Overlapping runs skip each other's rows, so seats are
 succeeds after its reservation expired, the purchase answers 409 `PURCHASE_EXPIRED` and is flagged
 `refund_required = true` for a later refund (see [Limitations](#known-limitations-and-risks)).
 
-`ReservationExpiryJob` calls `expireStale` every 60 seconds, so held seats (including `UNKNOWN` payments) come back
-within about a minute of `expires_at`. While a run returns a full batch of 100 it runs again, up to 10 times per tick,
+`expireStale` never expires a purchase whose charge succeeded (`payment_result = 'SUCCEEDED'`): the customer paid, so
+that purchase is finalized instead (see [Charge finalization](#charge-finalization)).
+
+`ReservationExpiryJob` runs the finalization sweep and then `expireStale` every 60 seconds, so held seats (including
+`UNKNOWN` payments) come back within about a minute of `expires_at`. While a run returns a full batch of 100 it runs again, up to 10 times per tick,
 so a backlog drains without monopolizing the process. Ticks never overlap within a process, and a failed run is
 logged (`reservation.expiry_failed`, error type only) without stopping the timer. The timer exists only when
 `JOBS_ENABLED=true`; with `false` nothing calls `expireStale` ([ADR-020](docs/decisions.md#adr-020-expiry-job-and-small-hardening-fixes)).
+
+### Charge finalization
+
+If Transaction B fails after a successful charge (a database error, a deadlock, a ticket-issue failure), the API
+records the charge (`payment_result = 'SUCCEEDED'` and the gateway reference) with one separate statement, logs
+`purchase.confirmation_deferred` and answers 202, as for a slow payment. The seats stay reserved and the same
+`Idempotency-Key` replays the 202. `ChargeFinalizationService.finalizeCharged()` runs first in every job tick and
+confirms each such purchase with the same step as the request path (`CONFIRMED`, reserved to sold, tickets issued),
+whatever its `expires_at`, in one short transaction per purchase. A purchase that fails to finalize is logged
+(`purchase.finalization_failed`) and the sweep moves on. Only if even the recording statement fails does the customer see a
+500; then `purchase.charge_unrecorded` is logged and the charge must be reconciled by hand with the gateway, using the
+stable key `purchase:<id>` ([ADR-021](docs/decisions.md#adr-021-charge-reconciliation)).
 
 ## Inventory invariant
 
@@ -697,6 +718,7 @@ Full text in [`docs/decisions.md`](docs/decisions.md).
 | [018](docs/decisions.md#adr-018-point-of-sale-channel)                                           | One purchase flow per seller; per-cashier keys; cashier reads only their own sales                |
 | [019](docs/decisions.md#adr-019-cashier-screen)                                                  | Key in memory only; verified through a folio that cannot exist; `Location` polled                 |
 | [020](docs/decisions.md#adr-020-expiry-job-and-small-hardening-fixes)                            | Expiry job (60 s, bounded loop, no overlap, `JOBS_ENABLED`); page cap; zone check; nginx 413 JSON |
+| [021](docs/decisions.md#adr-021-charge-reconciliation)                                           | Deferred confirmation after a charge (202), finalization sweep, expiry skips paid purchases       |
 
 ## Assumptions and edge cases
 
@@ -714,6 +736,7 @@ Full text in [`docs/decisions.md`](docs/decisions.md).
 | Slow or failed gateway call             | Treated as `UNKNOWN`, never as failed: 202, seats held until `expires_at`; the web client checks every 5 s for up to 30 s |
 | Declined payment                        | 402, seats released immediately                                                                                           |
 | Payment succeeds after the hold expired | 409 `PURCHASE_EXPIRED`; purchase gets `refund_required = true` and a `purchase.refund_required` warning log               |
+| Transaction B fails after the charge    | 202 and the seats stay reserved; the sweep confirms the purchase later, even after `expires_at` (`purchase.finalized`)    |
 | Lookup anti-enumeration                 | Unknown folio and wrong email produce the same 404 body (only `requestId` differs)                                        |
 | Buyer privacy                           | The web channel returns the buyer masked (`An*** P.`, `a***@example.com`); the clear value is stored                      |
 | POS buyer                               | Optional; shown unmasked to the cashier who made the sale, `null` for an anonymous one                                    |
@@ -764,23 +787,23 @@ requests only), `format`, `lint`, `typecheck`, `test` and `test-e2e` (against a 
 
 Read this before deploying anywhere beyond a local machine.
 
-| Risk                                                                                           | Consequence                                                                                                                    | Next step                                                           |
-| ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------- |
-| Transaction B fails after a successful charge (for example a database error)                   | The customer is charged, the answer is a 500 and the purchase stays `PENDING_PAYMENT` with no result; nothing reconciles it    | Reconcile with the gateway using the stable key `purchase:<id>`     |
-| `refund_required` has no consumer                                                              | A charge that lands after expiry is flagged but nobody refunds it                                                              | Refund and reconciliation process                                   |
-| The mock gateway is bound unconditionally, and any unknown token is declined                   | A production deployment could not take real payments; nothing blocks starting it that way                                      | Select the gateway by environment; refuse the mock in production    |
-| The `migrate` service seeds the development data, including a cashier with a known default key | A production-like stack ships demo trips and a default key                                                                     | Skip the seed in production; require a real key                     |
-| POS keys are a single SHA-256 digest of a high-entropy key, not a slow hash                    | Safe only while keys are long and random; a short or guessable key could be recovered from a database leak                     | Generate keys server-side, or move to a keyed or slow hash          |
-| The POS purchase throttle (20 per minute) is keyed by client IP                                | Cashiers sharing one NAT address share one budget, so a busy counter can be answered 429 while others are idle                 | Key the limit by cashier instead of by IP                           |
-| A client that follows `Location` after a 202 cannot see a stuck `PENDING_PAYMENT` settle       | The expiry job settles it only after `expires_at` (10 minutes by default); the web and cashier screens stop polling after 30 s | Keep the bounded polling; the folio lookup shows the final state    |
-| Failed `X-POS-Key` attempts are limited only by the global 100 per minute per IP               | Online guessing is slowed, not locked out; there is no per-key backoff or alerting                                             | Per-IP failure counters and alerts                                  |
-| The mock gateway remembers idempotency keys in memory                                          | A restart forgets them; only matters for the mock                                                                              | Not needed once a real provider is used                             |
-| Seed dates are relative to the first run (`ON CONFLICT DO NOTHING`)                            | On an old volume the seeded trips eventually depart in the past                                                                | `docker compose down -v` to refresh                                 |
-| Tiers of one trip with different currencies                                                    | The schema allows it; a purchase across them fails with a 500                                                                  | Constrain currency per trip or support mixed currencies             |
-| The API trusts `X-Forwarded-For` from loopback and private addresses                           | A client that can reach the API directly on a private network could spoof its IP for rate limiting                             | Keep the API unpublished (as compose does) or narrow the trust list |
-| Lookup is protected by folio plus email only                                                   | The folio is high-entropy and lookups are limited to 10 per minute per IP, but there is no second factor                       | One-time code or magic link                                         |
-| No cancellation, refund or trip-change flow                                                    | Cancelling a trip does not touch purchases already made                                                                        | Out of scope for this iteration                                     |
-| The web client has no DOM tests                                                                | Focus and `aria-live` behaviour are checked by hand in the Docker stack                                                        | Add component tests                                                 |
+| Risk                                                                                           | Consequence                                                                                                                                                                                               | Next step                                                           |
+| ---------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| Transaction B fails after a successful charge **and** recording the charge fails too           | Rare: the customer is charged, the answer is a 500 and the purchase looks unpaid until it expires; only a log tells (`purchase.charge_unrecorded`)                                                        | Reconcile with the gateway using the stable key `purchase:<id>`     |
+| `refund_required` has no consumer                                                              | A charge that lands after expiry is flagged but nobody refunds it                                                                                                                                         | Refund and reconciliation process                                   |
+| The mock gateway is bound unconditionally, and any unknown token is declined                   | A production deployment could not take real payments; nothing blocks starting it that way                                                                                                                 | Select the gateway by environment; refuse the mock in production    |
+| The `migrate` service seeds the development data, including a cashier with a known default key | A production-like stack ships demo trips and a default key                                                                                                                                                | Skip the seed in production; require a real key                     |
+| POS keys are a single SHA-256 digest of a high-entropy key, not a slow hash                    | Safe only while keys are long and random; a short or guessable key could be recovered from a database leak                                                                                                | Generate keys server-side, or move to a keyed or slow hash          |
+| The POS purchase throttle (20 per minute) is keyed by client IP                                | Cashiers sharing one NAT address share one budget, so a busy counter can be answered 429 while others are idle                                                                                            | Key the limit by cashier instead of by IP                           |
+| A client that follows `Location` after a 202 cannot see a stuck `PENDING_PAYMENT` settle       | The expiry job settles an `UNKNOWN` one only after `expires_at` (10 minutes by default); a charged one is finalized within about a minute of the database recovering; the screens stop polling after 30 s | Keep the bounded polling; the folio lookup shows the final state    |
+| Failed `X-POS-Key` attempts are limited only by the global 100 per minute per IP               | Online guessing is slowed, not locked out; there is no per-key backoff or alerting                                                                                                                        | Per-IP failure counters and alerts                                  |
+| The mock gateway remembers idempotency keys in memory                                          | A restart forgets them; only matters for the mock                                                                                                                                                         | Not needed once a real provider is used                             |
+| Seed dates are relative to the first run (`ON CONFLICT DO NOTHING`)                            | On an old volume the seeded trips eventually depart in the past                                                                                                                                           | `docker compose down -v` to refresh                                 |
+| Tiers of one trip with different currencies                                                    | The schema allows it; a purchase across them fails with a 500                                                                                                                                             | Constrain currency per trip or support mixed currencies             |
+| The API trusts `X-Forwarded-For` from loopback and private addresses                           | A client that can reach the API directly on a private network could spoof its IP for rate limiting                                                                                                        | Keep the API unpublished (as compose does) or narrow the trust list |
+| Lookup is protected by folio plus email only                                                   | The folio is high-entropy and lookups are limited to 10 per minute per IP, but there is no second factor                                                                                                  | One-time code or magic link                                         |
+| No cancellation, refund or trip-change flow                                                    | Cancelling a trip does not touch purchases already made                                                                                                                                                   | Out of scope for this iteration                                     |
+| The web client has no DOM tests                                                                | Focus and `aria-live` behaviour are checked by hand in the Docker stack                                                                                                                                   | Add component tests                                                 |
 
 ## Roadmap
 
@@ -792,7 +815,7 @@ Planned, in rough order. None of this exists yet.
 | UUIDv7 primary keys       | Native `uuidv7()` needs PostgreSQL 18; on 17, generate in the application. Replace `@IsUUID('4')` with a version-agnostic check |
 | Safer lookup              | One-time code or magic link instead of folio plus email                                                                         |
 | Confirmation email        | Sent from a transactional outbox so a purchase and its notification cannot diverge                                              |
-| Refund and reconciliation | Process `refund_required` purchases and reconcile unknown payments with the provider                                            |
+| Refund and reconciliation | Process `refund_required` purchases, reconcile unknown payments and unrecorded charges with the provider                        |
 | OpenAPI export            | Publish the Swagger document as a build artifact                                                                                |
 
 ## Contributing
