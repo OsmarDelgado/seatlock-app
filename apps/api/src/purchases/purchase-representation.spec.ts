@@ -9,6 +9,7 @@ function record(overrides: Partial<PurchaseRecord> = {}): PurchaseRecord {
         folio: 'SLK-AAAA-BBBB-CCCC',
         status: 'CONFIRMED',
         channel: 'WEB',
+        cashier: null,
         trip: { id: 't1', origin: 'Puebla', destination: 'Oaxaca', departureAt: new Date('2031-03-10T15:00:00Z') },
         buyerName: 'Osmar Medina',
         buyerEmail: 'osmar@gmail.com',
@@ -53,6 +54,28 @@ describe('toPurchaseRepresentation', () => {
     });
 });
 
+describe('toPurchaseRepresentation for the point of sale', () => {
+    const pos = { channel: 'POS', cashier: { id: 'c-1', name: 'Ana' } } as const;
+
+    it('returns the buyer unmasked and names the cashier', () => {
+        const representation = toPurchaseRepresentation(record(pos));
+
+        expect(representation.channel).toBe('POS');
+        expect(representation.cashier).toEqual({ id: 'c-1', name: 'Ana' });
+        expect(representation.buyer).toEqual({ name: 'Osmar Medina', email: 'osmar@gmail.com' });
+    });
+
+    it('keeps an anonymous sale as a null buyer', () => {
+        const representation = toPurchaseRepresentation(record({ ...pos, buyerName: null, buyerEmail: null }));
+
+        expect(representation.buyer).toBeNull();
+    });
+
+    it('never adds a cashier member to a web purchase', () => {
+        expect(toPurchaseRepresentation(record())).not.toHaveProperty('cashier');
+    });
+});
+
 describe('toHttpResponse', () => {
     const purchase = toPurchaseRepresentation(record());
 
@@ -63,6 +86,13 @@ describe('toHttpResponse', () => {
         expect(response.headers.get('content-type')).toBe('application/json; charset=utf-8');
         expect(response.headers.has('idempotent-replayed')).toBe(false);
         expect(((await response.json()) as { folio: string }).folio).toBe('SLK-AAAA-BBBB-CCCC');
+    });
+
+    it('sets Location only when the outcome carries one', () => {
+        const located = toHttpResponse({ status: 201, replayed: false, purchase, location: '/api/pos/purchases/X' });
+
+        expect(located.headers.get('location')).toBe('/api/pos/purchases/X');
+        expect(toHttpResponse({ status: 201, replayed: false, purchase }).headers.has('location')).toBe(false);
     });
 
     it('marks a replay with Idempotent-Replayed', () => {

@@ -12,6 +12,7 @@ import {
 import { Throttle } from '@nestjs/throttler';
 import { RequestId } from '../common/request-id.decorator.js';
 import { CreatePurchaseBody } from './dto/create-purchase.body.js';
+import { SalesChannel } from './entities/purchase.entity.js';
 import { IdempotencyKey } from './idempotency-key.decorator.js';
 import { toHttpResponse } from './purchase-outcome.js';
 import type { PurchaseRepresentation } from './purchase-representation.js';
@@ -37,7 +38,8 @@ export class PurchasesController {
         @Body() body: CreatePurchaseBody,
         @RequestId() requestId: string,
     ): Promise<Response> {
-        const outcome = await this.purchasesService.createWebPurchase({
+        const outcome = await this.purchasesService.createPurchase({
+            seller: { channel: SalesChannel.Web },
             idempotencyKey,
             requestId,
             tripId: body.tripId,

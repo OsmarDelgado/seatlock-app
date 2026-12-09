@@ -50,6 +50,8 @@ export interface PurchaseRecord {
     folio: string;
     status: PurchaseStatus;
     channel: SalesChannel;
+    /** Who sold it; null for the web channel. Never carries the key digest. */
+    cashier: { id: string; name: string } | null;
     trip: { id: string; origin: string; destination: string; departureAt: Date };
     buyerName: string | null;
     buyerEmail: string | null;
@@ -98,6 +100,8 @@ interface PurchaseRow {
     folio: string;
     status: PurchaseStatus;
     channel: SalesChannel;
+    cashier_id: string | null;
+    cashier_name: string | null;
     trip_id: string;
     trip_origin: string;
     trip_destination: string;
@@ -134,17 +138,18 @@ interface ItemToSettleRow {
 }
 
 const SELECT_PURCHASE = `
-    SELECT p.id, p.folio, p.status, p.channel, p.trip_id, t.origin AS trip_origin, t.destination AS trip_destination,
-           t.departure_at AS trip_departure_at, p.buyer_name, p.buyer_email, p.total_cents, p.currency,
+    SELECT p.id, p.folio, p.status, p.channel, p.cashier_id, c.name AS cashier_name, p.trip_id,
+           t.origin AS trip_origin, t.destination AS trip_destination, t.departure_at AS trip_departure_at, p.buyer_name, p.buyer_email, p.total_cents, p.currency,
            p.request_hash, p.payment_result, p.created_at, p.confirmed_at, p.expires_at
     FROM purchases p
     JOIN trips t ON t.id = p.trip_id
+    LEFT JOIN cashiers c ON c.id = p.cashier_id
 `;
 
 /** The only three ways to look a purchase up; the fragments are constants, the values are bound parameters. */
 const WHERE_ID = `WHERE p.id = $1`;
 const WHERE_IDEMPOTENCY = `WHERE p.idempotency_scope = $1 AND p.idempotency_key = $2`;
-const WHERE_FOLIO_AND_EMAIL = `WHERE p.folio = $1 AND p.buyer_email = $2`;
+const WHERE_WEB_FOLIO_AND_EMAIL = `WHERE p.folio = $1 AND p.buyer_email = $2`;
 
 function isFolioCollision(error: unknown): boolean {
     if (!(error instanceof QueryFailedError)) {
@@ -375,9 +380,12 @@ export class PurchasesRepository {
         return this.load(`${SELECT_PURCHASE} ${WHERE_IDEMPOTENCY}`, [scope, key]);
     }
 
-    /** Both values must already be normalized; a purchase without a buyer email never matches. */
-    async findByFolioAndEmail(folio: string, email: string): Promise<PurchaseRecord | null> {
-        return this.load(`${SELECT_PURCHASE} ${WHERE_FOLIO_AND_EMAIL}`, [folio, email]);
+    /**
+     * Web purchases only: a point-of-sale purchase never matches, even when its folio and a buyer email are known.
+     * Both values must already be normalized.
+     */
+    async findWebByFolioAndEmail(folio: string, email: string): Promise<PurchaseRecord | null> {
+        return this.load(`${SELECT_PURCHASE} ${WHERE_WEB_FOLIO_AND_EMAIL}`, [folio, email]);
     }
 
     private async load(sql: string, params: string[]): Promise<PurchaseRecord | null> {
@@ -412,6 +420,10 @@ export class PurchasesRepository {
             folio: row.folio,
             status: row.status,
             channel: row.channel,
+            cashier:
+                row.cashier_id === null || row.cashier_name === null
+                    ? null
+                    : { id: row.cashier_id, name: row.cashier_name },
             trip: {
                 id: row.trip_id,
                 origin: row.trip_origin,

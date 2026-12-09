@@ -12,13 +12,21 @@ import {
     type PaymentGateway,
 } from '../payments/payment-gateway.port.js';
 import { isSalesOpen } from '../trips/sales-window.js';
-import { PurchaseStatus, SalesChannel } from './entities/purchase.entity.js';
+import { PurchaseStatus, type SalesChannel } from './entities/purchase.entity.js';
 import { InventoryRepository, type TierRef } from './inventory.repository.js';
-import { computeRequestHash } from './idempotency.js';
+import { computeRequestHash, normalizeEmail } from './idempotency.js';
 import { normalizeLookupEmail, normalizeLookupFolio } from './purchase-lookup.js';
 import { PricingService } from './pricing.service.js';
 import { type PurchaseOutcome } from './purchase-outcome.js';
 import { assertPurchaseLimits } from './purchase-limits.js';
+import {
+    cashierIdOf,
+    idempotencyScopeOf,
+    locationOf,
+    type PosSeller,
+    type PurchaseSeller,
+    type WebSeller,
+} from './purchase-seller.js';
 import { type PurchaseRepresentation, toPurchaseRepresentation } from './purchase-representation.js';
 import {
     IDEMPOTENT_REPLAYED_HEADER,
@@ -26,20 +34,30 @@ import {
     MAX_FOLIO_ATTEMPTS,
     MAX_TICKET_CODE_ATTEMPTS,
     RETRY_AFTER_HEADER,
-    WEB_IDEMPOTENCY_SCOPE,
 } from './purchases.constants.js';
 import { PurchasesRepository, type PurchaseItemToSettle, type PurchaseRecord } from './purchases.repository.js';
 import { withTimeout } from './with-timeout.js';
 
-/** A validated purchase request, independent of how it arrived (the controller maps the DTO into it). */
-export interface CreatePurchaseCommand {
+export interface Buyer {
+    name: string;
+    email: string;
+}
+
+interface PurchaseRequest {
     idempotencyKey: string;
     requestId: string;
     tripId: string;
     items: { tierCode: string; quantity: number }[];
-    buyer: { name: string; email: string };
     paymentToken: string;
 }
+
+/**
+ * A validated purchase request, independent of how it arrived (the controller maps the DTO into it).
+ * The seller comes from the server, never from the body. The web channel must name a buyer (its lookup needs the
+ * email); a point-of-sale sale may be anonymous.
+ */
+export type CreatePurchaseCommand = PurchaseRequest &
+    ({ seller: WebSeller; buyer: Buyer } | { seller: PosSeller; buyer: Buyer | null });
 
 export interface LookupPurchaseCommand {
     requestId: string;
@@ -59,6 +77,8 @@ interface LogContext {
     requestId: string;
     purchaseId: string;
     folio: string;
+    channel: SalesChannel;
+    cashierId?: string;
 }
 
 @Injectable()
@@ -75,13 +95,14 @@ export class PurchasesService {
         @Inject(PAYMENT_GATEWAY) private readonly gateway: PaymentGateway,
     ) {}
 
-    async createWebPurchase(command: CreatePurchaseCommand): Promise<PurchaseOutcome> {
+    /** The one purchase flow of both channels: only the seller (scope, cashier) and the optional buyer differ. */
+    async createPurchase(command: CreatePurchaseCommand): Promise<PurchaseOutcome> {
         assertPurchaseLimits(command.items, {
             maxItems: this.config.get('MAX_ITEMS_PER_PURCHASE', { infer: true }),
             maxTickets: this.config.get('MAX_TICKETS_PER_PURCHASE', { infer: true }),
         });
         const requestHash = computeRequestHash({
-            scope: WEB_IDEMPOTENCY_SCOPE,
+            scope: idempotencyScopeOf(command.seller),
             tripId: command.tripId,
             items: command.items,
             buyer: command.buyer,
@@ -95,9 +116,14 @@ export class PurchasesService {
             return this.resolveExisting(command, requestHash);
         }
 
-        const context: LogContext = { requestId: command.requestId, purchaseId: reserved.id, folio: reserved.folio };
+        const context: LogContext = {
+            requestId: command.requestId,
+            purchaseId: reserved.id,
+            folio: reserved.folio,
+            ...sellerLogFields(command.seller),
+        };
         const outcome = await this.charge(reserved, command.paymentToken);
-        return this.settle(reserved, outcome, context);
+        return this.settle(reserved, outcome, context, command.seller);
     }
 
     /**
@@ -106,7 +132,7 @@ export class PurchasesService {
      */
     async lookup(command: LookupPurchaseCommand): Promise<PurchaseRepresentation> {
         const folio = normalizeLookupFolio(command.folio);
-        const record = await this.purchases.findByFolioAndEmail(folio, normalizeLookupEmail(command.email));
+        const record = await this.purchases.findWebByFolioAndEmail(folio, normalizeLookupEmail(command.email));
         if (record === null) {
             throw new DomainError(ErrorCode.PurchaseNotFound, 'The purchase was not found.');
         }
@@ -184,12 +210,12 @@ export class PurchasesService {
             const result = await this.purchases.insertPending(manager, {
                 folio,
                 tripId: command.tripId,
-                channel: SalesChannel.Web,
-                cashierId: null,
-                buyerName: command.buyer.name,
-                buyerEmail: command.buyer.email.trim().toLowerCase(),
+                channel: command.seller.channel,
+                cashierId: cashierIdOf(command.seller),
+                buyerName: command.buyer?.name ?? null,
+                buyerEmail: command.buyer === null ? null : normalizeEmail(command.buyer.email),
                 currency: this.config.get('DEFAULT_CURRENCY', { infer: true }),
-                idempotencyScope: WEB_IDEMPOTENCY_SCOPE,
+                idempotencyScope: idempotencyScopeOf(command.seller),
                 idempotencyKey: command.idempotencyKey,
                 requestHash,
                 ttlSeconds: this.config.get('RESERVATION_TTL_SECONDS', { infer: true }),
@@ -233,7 +259,10 @@ export class PurchasesService {
      * nothing on this path ever reaches the payment gateway: a replay can never charge again.
      */
     private async resolveExisting(command: CreatePurchaseCommand, requestHash: string): Promise<PurchaseOutcome> {
-        const existing = await this.purchases.findByIdempotencyKey(WEB_IDEMPOTENCY_SCOPE, command.idempotencyKey);
+        const existing = await this.purchases.findByIdempotencyKey(
+            idempotencyScopeOf(command.seller),
+            command.idempotencyKey,
+        );
         // The conflicting row can vanish between the INSERT and this read (the first request rolled back).
         if (existing === null) {
             throw keyInUse();
@@ -252,17 +281,18 @@ export class PurchasesService {
             requestId: command.requestId,
             purchaseId: existing.id,
             folio: existing.folio,
+            ...sellerLogFields(command.seller),
         });
-        return this.replay(existing);
+        return this.replay(existing, command.seller);
     }
 
-    private replay(existing: PurchaseRecord): PurchaseOutcome {
+    private replay(existing: PurchaseRecord, seller: PurchaseSeller): PurchaseOutcome {
         const replayHeaders = { [IDEMPOTENT_REPLAYED_HEADER]: 'true' };
         switch (existing.status) {
             case PurchaseStatus.Confirmed:
-                return { status: 201, replayed: true, purchase: toPurchaseRepresentation(existing) };
+                return outcomeOf(201, true, existing, seller);
             case PurchaseStatus.PendingPayment:
-                return { status: 202, replayed: true, purchase: toPurchaseRepresentation(existing) };
+                return outcomeOf(202, true, existing, seller);
             case PurchaseStatus.PaymentFailed:
                 throw new DomainError(
                     ErrorCode.PaymentDeclined,
@@ -301,14 +331,19 @@ export class PurchasesService {
 
     // ---- Transaction B -------------------------------------------------------------------------------
 
-    private settle(reserved: ReservedPurchase, outcome: ChargeOutcome, context: LogContext): Promise<PurchaseOutcome> {
+    private settle(
+        reserved: ReservedPurchase,
+        outcome: ChargeOutcome,
+        context: LogContext,
+        seller: PurchaseSeller,
+    ): Promise<PurchaseOutcome> {
         switch (outcome.result) {
             case ChargeResult.Succeeded:
-                return this.confirm(reserved, outcome, context);
+                return this.confirm(reserved, outcome, context, seller);
             case ChargeResult.Declined:
                 return this.decline(reserved, context);
             case ChargeResult.Unknown:
-                return this.holdUnknown(reserved, context);
+                return this.holdUnknown(reserved, context, seller);
         }
     }
 
@@ -316,6 +351,7 @@ export class PurchasesService {
         reserved: ReservedPurchase,
         outcome: ChargeOutcome,
         context: LogContext,
+        seller: PurchaseSeller,
     ): Promise<PurchaseOutcome> {
         const reference = outcome.reference ?? null;
         const confirmed = await this.dataSource.transaction('READ COMMITTED', async (manager) => {
@@ -347,7 +383,7 @@ export class PurchasesService {
             );
         }
         this.logger.log({ event: LogEvent.PurchaseConfirmed, ...context });
-        return { status: 201, replayed: false, purchase: toPurchaseRepresentation(await this.loadRecord(reserved.id)) };
+        return outcomeOf(201, false, await this.loadRecord(reserved.id), seller);
     }
 
     private async decline(reserved: ReservedPurchase, context: LogContext): Promise<PurchaseOutcome> {
@@ -370,7 +406,11 @@ export class PurchasesService {
         });
     }
 
-    private async holdUnknown(reserved: ReservedPurchase, context: LogContext): Promise<PurchaseOutcome> {
+    private async holdUnknown(
+        reserved: ReservedPurchase,
+        context: LogContext,
+        seller: PurchaseSeller,
+    ): Promise<PurchaseOutcome> {
         const recorded = await this.purchases.markPaymentUnknown(this.dataSource.manager, reserved.id);
         if (!recorded) {
             throw new DomainError(
@@ -382,7 +422,7 @@ export class PurchasesService {
             );
         }
         this.logger.warn({ event: LogEvent.PurchasePaymentUnknown, ...context });
-        return { status: 202, replayed: false, purchase: toPurchaseRepresentation(await this.loadRecord(reserved.id)) };
+        return outcomeOf(202, false, await this.loadRecord(reserved.id), seller);
     }
 
     /** Issues `quantity` tickets for the item, drawing a new code when one is already taken. */
@@ -405,6 +445,26 @@ export class PurchasesService {
         }
         return record;
     }
+}
+
+function outcomeOf(
+    status: PurchaseOutcome['status'],
+    replayed: boolean,
+    record: PurchaseRecord,
+    seller: PurchaseSeller,
+): PurchaseOutcome {
+    return {
+        status,
+        replayed,
+        purchase: toPurchaseRepresentation(record),
+        location: locationOf(seller, record.folio),
+    };
+}
+
+/** The channel and cashier id are safe to log; the key, the email and the payment token never are. */
+function sellerLogFields(seller: PurchaseSeller): { channel: SalesChannel; cashierId?: string } {
+    const cashierId = cashierIdOf(seller);
+    return cashierId === null ? { channel: seller.channel } : { channel: seller.channel, cashierId };
 }
 
 function keyInUse(): DomainError {
