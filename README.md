@@ -791,6 +791,9 @@ requests only), `format`, `lint`, `typecheck`, `test` and `test-e2e` (against a 
 | Secrets        | None committed; `.env` is git-ignored and `.env.example` holds local-only values                             |
 | SQL            | Every value is a bound parameter; only constant, allow-listed fragments are ever interpolated                |
 
+Every item of the architecture and Docker checklists in `CLAUDE.md` was audited with evidence (commands, outputs and
+file references) in [`docs/hardening-checklist.md`](docs/hardening-checklist.md).
+
 ## Known limitations and risks
 
 Read this before deploying anywhere beyond a local machine.
@@ -809,6 +812,8 @@ Read this before deploying anywhere beyond a local machine.
 | Seed dates are relative to the first run (`ON CONFLICT DO NOTHING`)                           | On an old volume the seeded trips eventually depart in the past                                                                                                                                           | `docker compose down -v` to refresh                                 |
 | Tiers of one trip with different currencies                                                   | The schema allows it; a purchase across them fails with a 500                                                                                                                                             | Constrain currency per trip or support mixed currencies             |
 | The API trusts `X-Forwarded-For` from loopback and private addresses                          | A client that can reach the API directly on a private network could spoof its IP for rate limiting                                                                                                        | Keep the API unpublished (as compose does) or narrow the trust list |
+| nginx answers 502, 503 and 504 with its default HTML page                                     | Those upstream errors carry no problem+json body and none of the security headers                                                                                                                         | Add `error_page` handlers like the one for 413                      |
+| On Docker Desktop or WSL, `$remote_addr` can be the bridge gateway                            | Every client would share one rate-limit key when the stack runs there                                                                                                                                     | Run behind a real reverse proxy that forwards the client address    |
 | Lookup is protected by folio plus email only                                                  | The folio is high-entropy and lookups are limited to 10 per minute per IP, but there is no second factor                                                                                                  | One-time code or magic link                                         |
 | No cancellation, refund or trip-change flow                                                   | Cancelling a trip does not touch purchases already made                                                                                                                                                   | Out of scope for this iteration                                     |
 | The web client has no DOM tests                                                               | Focus and `aria-live` behaviour are checked by hand in the Docker stack                                                                                                                                   | Add component tests                                                 |
