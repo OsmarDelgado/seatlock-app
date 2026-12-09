@@ -1,12 +1,8 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { Transform } from 'class-transformer';
 import { IsEmail, IsString, Matches, MaxLength } from 'class-validator';
-import { CROCKFORD_BASE32_ALPHABET } from '../../common/crypto/code-generator.js';
+import { FOLIO_SHAPE } from '../folio-shape.js';
 import { FieldMaxLength } from '../purchases.constants.js';
-
-const FOLIO_GROUP = `[${CROCKFORD_BASE32_ALPHABET}]{4}`;
-/** `SLK-XXXX-XXXX-XXXX`; case-insensitive because the service upper-cases the folio before matching. */
-const FOLIO_SHAPE = new RegExp(`^SLK-${FOLIO_GROUP}-${FOLIO_GROUP}-${FOLIO_GROUP}$`, 'i');
 
 function trim({ value }: { value: unknown }): unknown {
     return typeof value === 'string' ? value.trim() : value;

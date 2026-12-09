@@ -149,7 +149,8 @@ const SELECT_PURCHASE = `
 /** The only three ways to look a purchase up; the fragments are constants, the values are bound parameters. */
 const WHERE_ID = `WHERE p.id = $1`;
 const WHERE_IDEMPOTENCY = `WHERE p.idempotency_scope = $1 AND p.idempotency_key = $2`;
-const WHERE_WEB_FOLIO_AND_EMAIL = `WHERE p.folio = $1 AND p.buyer_email = $2`;
+const WHERE_POS_FOLIO_AND_CASHIER = `WHERE p.folio = $1 AND p.channel = 'POS' AND p.cashier_id = $2`;
+const WHERE_WEB_FOLIO_AND_EMAIL = `WHERE p.folio = $1 AND p.buyer_email = $2 AND p.channel = 'WEB'`;
 
 function isFolioCollision(error: unknown): boolean {
     if (!(error instanceof QueryFailedError)) {
@@ -386,6 +387,11 @@ export class PurchasesRepository {
      */
     async findWebByFolioAndEmail(folio: string, email: string): Promise<PurchaseRecord | null> {
         return this.load(`${SELECT_PURCHASE} ${WHERE_WEB_FOLIO_AND_EMAIL}`, [folio, email]);
+    }
+
+    /** A point-of-sale purchase sold by this cashier; a web purchase or another cashier's sale never matches. */
+    async findPosByFolioAndCashier(folio: string, cashierId: string): Promise<PurchaseRecord | null> {
+        return this.load(`${SELECT_PURCHASE} ${WHERE_POS_FOLIO_AND_CASHIER}`, [folio, cashierId]);
     }
 
     private async load(sql: string, params: string[]): Promise<PurchaseRecord | null> {

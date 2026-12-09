@@ -12,7 +12,7 @@ import {
     type PaymentGateway,
 } from '../payments/payment-gateway.port.js';
 import { isSalesOpen } from '../trips/sales-window.js';
-import { PurchaseStatus, type SalesChannel } from './entities/purchase.entity.js';
+import { PurchaseStatus, SalesChannel } from './entities/purchase.entity.js';
 import { InventoryRepository, type TierRef } from './inventory.repository.js';
 import { computeRequestHash, normalizeEmail } from './idempotency.js';
 import { normalizeLookupEmail, normalizeLookupFolio } from './purchase-lookup.js';
@@ -58,6 +58,12 @@ interface PurchaseRequest {
  */
 export type CreatePurchaseCommand = PurchaseRequest &
     ({ seller: WebSeller; buyer: Buyer } | { seller: PosSeller; buyer: Buyer | null });
+
+export interface FindPosPurchaseCommand {
+    requestId: string;
+    folio: string;
+    cashierId: string;
+}
 
 export interface LookupPurchaseCommand {
     requestId: string;
@@ -137,6 +143,28 @@ export class PurchasesService {
             throw new DomainError(ErrorCode.PurchaseNotFound, 'The purchase was not found.');
         }
         this.logger.log({ event: LogEvent.PurchaseLookup, requestId: command.requestId, folio: record.folio });
+        return toPurchaseRepresentation(record);
+    }
+
+    /**
+     * Reads back a sale of the authenticated cashier. A cashier must see neither web buyers' data nor another
+     * cashier's sales, so every other case is the same 404 as an unknown folio.
+     */
+    async findPosPurchase(command: FindPosPurchaseCommand): Promise<PurchaseRepresentation> {
+        const record = await this.purchases.findPosByFolioAndCashier(
+            normalizeLookupFolio(command.folio),
+            command.cashierId,
+        );
+        if (record === null) {
+            throw new DomainError(ErrorCode.PurchaseNotFound, 'The purchase was not found.');
+        }
+        this.logger.log({
+            event: LogEvent.PurchaseLookup,
+            requestId: command.requestId,
+            folio: record.folio,
+            channel: SalesChannel.Pos,
+            cashierId: command.cashierId,
+        });
         return toPurchaseRepresentation(record);
     }
 
