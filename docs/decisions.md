@@ -308,8 +308,8 @@ sees when its reservation expires while the charge is in flight.
   with 200 and the buyer masked; `tickets` appear only when CONFIRMED. The log event `purchase.lookup` carries the
   folio of a hit and never the email.
 - **`expireStale(now)` placement.** It lives in `ReservationExpiryService` (exported from `PurchasesModule`) and takes
-  the clock as an argument, so tests drive it directly and the scheduled job only calls it. No scheduler is
-  registered yet.
+  the clock as an argument, so tests drive it directly and the scheduled job only calls it. The job arrived
+  with ADR-020.
 - **Batch semantics.** One transaction locks up to 100 stale PENDING_PAYMENT purchases (`ORDER BY expires_at ... FOR
 UPDATE SKIP LOCKED`), marks them EXPIRED and releases their seats. Overlapping runs skip each other's rows, so no
   seat is released twice, and a backlog above 100 is cleared by the next runs. Seats are released once per tier
@@ -482,3 +482,39 @@ a credential, in a browser that may be shared at a counter, and it should reuse 
 revoked mid-sale is discovered on the next request, and the sale form is lost with it (a confirmed or pending sale is
 not: the API still has it and replays it for the same `Idempotency-Key`). The verification request counts against the
 global 100 per minute limit, like any other read. Page components have no DOM tests (ADR-016); the pure modules do.
+
+## ADR-020: Expiry job and small hardening fixes
+
+**Context.** Phase 8 closes the open risks: nothing called `expireStale()`, `page` had no upper bound, a bad
+`BUSINESS_TIMEZONE` failed only at the first date search, nginx answered an oversized body with an HTML page, and CI jobs
+had no timeout while a newer push to `main` could cancel the run of the previous commit.
+
+**Decision.**
+
+- **Job.** `ReservationExpiryJob` calls `expireStale(new Date())` every 60 seconds. While a run returns a full batch
+  (100) it runs again, at most 10 runs per tick, so a backlog drains but cannot monopolize the process; the rest waits
+  for the next tick. A guard flag makes a tick that starts while the previous one still runs do nothing, so one process
+  never overlaps itself (several processes are already safe: `FOR UPDATE SKIP LOCKED`, ADR-015). A failure is caught
+  and logged as `reservation.expiry_failed` with the error type only (no message, stack or SQL, which the database
+  layer may put in a message); the timer keeps running.
+- **Enable switch.** `JOBS_ENABLED` is read through the validated `ConfigService` when the application bootstraps, and
+  only then does the job add its interval to the `SchedulerRegistry` (`@nestjs/schedule` 12.0.4, which supports Nest 12).
+  A `@Interval` decorator or a conditional `ScheduleModule` would need the value at import time, before the validated
+  configuration exists, and would force a second reading of `process.env`. Job settings travel in one injectable
+  (`EXPIRY_JOB_OPTIONS`), which tests override to run the job with a short interval. The interval and the run cap are
+  constants, not configuration (CLAUDE.md section 8: environment only for what may change per environment). With the switch off
+  there is no timer and the interval is never created. The timer is removed on shutdown.
+- **`MAX_PAGE = 1000`.** `GET /trips` rejects a larger `page` with 400 `VALIDATION_ERROR`. With the largest `limit`
+  it still reaches 50,000 trips; beyond that a client should narrow the search. Keyset pagination stays a later option.
+- **Time zone check.** `validateEnv` rejects a `BUSINESS_TIMEZONE` that `Intl.DateTimeFormat` cannot resolve, so the
+  process fails at startup. Names are accepted as `Intl` accepts them (case-insensitive), as PostgreSQL does too.
+- **nginx 413.** `error_page 413` sends the response to a named location that returns `application/problem+json` with
+  the API's shape (`type: about:blank`, `title`, `status`, `code: PAYLOAD_TOO_LARGE`, `detail`, `requestId`). The
+  request id is nginx's `$request_id`, because the request never reached the API. The location repeats the security
+  headers with `always`.
+- **CI.** Every job has `timeout-minutes` (5 to 15). Concurrency keeps one group per ref, but `cancel-in-progress` is
+  true only for pull requests, so a run on `main` always finishes.
+
+**Consequences.** Seats held by an `UNKNOWN` payment come back within about a minute of `expires_at`. A process with
+`JOBS_ENABLED=false` never expires anything; with several API replicas every one runs the job, which is safe but
+redundant. The 413 detail text says 16 kB, a number repeated in `nginx.conf` and in the API body limit.
