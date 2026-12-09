@@ -1,7 +1,10 @@
 import type {
+    CreatePosPurchaseBody,
+    CreatePosPurchaseResult,
     CreatePurchaseBody,
     CreatePurchaseResult,
     LookupPurchaseBody,
+    PosPurchase,
     ProblemDetails,
     Purchase,
     TripAvailability,
@@ -10,9 +13,12 @@ import type {
     TripSearchParams,
 } from './types';
 
-const API_BASE = '/api';
+/** Every API route lives under this prefix; the POS `Location` header carries it too. */
+export const API_BASE = '/api';
 const PROBLEM_CONTENT_TYPE = 'application/problem+json';
 const IDEMPOTENCY_KEY_HEADER = 'Idempotency-Key';
+const POS_KEY_HEADER = 'X-POS-Key';
+const LOCATION_HEADER = 'Location';
 const IDEMPOTENT_REPLAYED_HEADER = 'Idempotent-Replayed';
 const RETRY_AFTER_HEADER = 'Retry-After';
 
@@ -58,6 +64,8 @@ interface RequestOptions {
     method?: 'GET' | 'POST';
     body?: unknown;
     idempotencyKey?: string;
+    /** The cashier key, sent only in the `X-POS-Key` header: never in a URL, a message or a log. */
+    posKey?: string;
     signal?: AbortSignal;
 }
 
@@ -89,6 +97,9 @@ async function send(path: string, options: RequestOptions): Promise<Response> {
     }
     if (options.idempotencyKey !== undefined) {
         headers.set(IDEMPOTENCY_KEY_HEADER, options.idempotencyKey);
+    }
+    if (options.posKey !== undefined) {
+        headers.set(POS_KEY_HEADER, options.posKey);
     }
     let response: Response;
     try {
@@ -152,4 +163,29 @@ export async function createPurchase(
 
 export function lookupPurchase(body: LookupPurchaseBody, signal?: AbortSignal): Promise<Purchase> {
     return requestJson<Purchase>('/purchases/lookup', { method: 'POST', body, signal });
+}
+
+/** 201 and 202 carry the sale and, for 202, the `Location` to poll; declines and expiries arrive as ApiError. */
+export async function createPosPurchase(
+    body: CreatePosPurchaseBody,
+    idempotencyKey: string,
+    posKey: string,
+    signal?: AbortSignal,
+): Promise<CreatePosPurchaseResult> {
+    const response = await send('/pos/purchases', { method: 'POST', body, idempotencyKey, posKey, signal });
+    return {
+        status: response.status === 202 ? 202 : 201,
+        purchase: (await response.json()) as PosPurchase,
+        replayed: response.headers.get(IDEMPOTENT_REPLAYED_HEADER) === 'true',
+        location: response.headers.get(LOCATION_HEADER) ?? undefined,
+    };
+}
+
+/** Reads a sale at a path relative to the API prefix, e.g. the `Location` of a 202. */
+export function getPosPurchaseAt(path: string, posKey: string, signal?: AbortSignal): Promise<PosPurchase> {
+    return requestJson<PosPurchase>(path, { posKey, signal });
+}
+
+export function getPosPurchase(folio: string, posKey: string, signal?: AbortSignal): Promise<PosPurchase> {
+    return getPosPurchaseAt(`/pos/purchases/${encodeURIComponent(folio)}`, posKey, signal);
 }

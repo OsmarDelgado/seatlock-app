@@ -1,7 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ApiError, NetworkError } from '../api/client';
 import type { CreatePurchaseBody, CreatePurchaseResult, Purchase } from '../api/types';
-import { interpretPurchaseError, interpretPurchaseResult, submitPurchase } from './purchase-attempt';
+import {
+    classifyPurchaseError,
+    interpretPurchaseError,
+    interpretPurchaseResult,
+    retryOnceWhenInUse,
+    submitPurchase,
+} from './purchase-attempt';
 
 const PURCHASE = { folio: 'SLK-AAAA-BBBB-CCCC' } as Purchase;
 const EMAIL = 'ana@example.com';
@@ -121,5 +127,43 @@ describe('submitPurchase', () => {
         const outcome = await submitPurchase({ body: BODY, key: 'k', email: EMAIL, send, wait: vi.fn() });
         expect(send).toHaveBeenCalledTimes(1);
         expect(outcome.kind).toBe('failed');
+    });
+});
+
+describe('classifyPurchaseError', () => {
+    it('names an expired reservation with its folio, whoever shows it', () => {
+        expect(classifyPurchaseError(problem(409, 'PURCHASE_EXPIRED', { folio: 'SLK-X' }))).toEqual({
+            kind: 'expired',
+            folio: 'SLK-X',
+        });
+    });
+
+    it('treats an expired reservation without a folio as a plain failure', () => {
+        const error = problem(409, 'PURCHASE_EXPIRED');
+        expect(classifyPurchaseError(error)).toEqual({ kind: 'failed', error });
+    });
+});
+
+describe('retryOnceWhenInUse', () => {
+    it('returns the first answer when the key is free', async () => {
+        const attempt = vi.fn().mockResolvedValue({ kind: 'declined' });
+        await expect(retryOnceWhenInUse(attempt, vi.fn())).resolves.toEqual({ kind: 'declined' });
+        expect(attempt).toHaveBeenCalledTimes(1);
+    });
+
+    it('waits the advertised time and asks once more', async () => {
+        const attempt = vi
+            .fn()
+            .mockResolvedValueOnce({ kind: 'retry-in-use', delaySeconds: 4 })
+            .mockResolvedValueOnce({ kind: 'capacity' });
+        const wait = vi.fn().mockResolvedValue(undefined);
+        await expect(retryOnceWhenInUse(attempt, wait)).resolves.toEqual({ kind: 'capacity' });
+        expect(wait).toHaveBeenCalledWith(4000);
+    });
+
+    it('reports a second conflict as a failure', async () => {
+        const attempt = vi.fn().mockResolvedValue({ kind: 'retry-in-use', delaySeconds: 1 });
+        const outcome = await retryOnceWhenInUse(attempt, vi.fn().mockResolvedValue(undefined));
+        expect(outcome).toMatchObject({ kind: 'failed', error: { code: 'IDEMPOTENCY_KEY_IN_USE' } });
     });
 });

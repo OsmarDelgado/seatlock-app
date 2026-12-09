@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { CreatePurchaseBody } from '../api/types';
+import type { CreatePosPurchaseBody, CreatePurchaseBody } from '../api/types';
 import { fingerprintOf, keyForAttempt, toCreatePurchaseBody } from './idempotency-attempt';
 
 const BODY: CreatePurchaseBody = {
@@ -79,5 +79,43 @@ describe('keyForAttempt', () => {
         const other = keyForAttempt(first, { ...BODY, tripId: 'trip-2' }, newKey);
         const back = keyForAttempt(other, BODY, newKey);
         expect(back.key).not.toBe(first.key);
+    });
+});
+
+describe('fingerprintOf without a buyer (anonymous POS sale)', () => {
+    const ANONYMOUS: CreatePosPurchaseBody = {
+        tripId: 'trip-1',
+        items: BODY.items,
+        payment: { token: 'tok_success' },
+    };
+
+    it('is stable, and the same for an absent buyer and an explicit undefined', () => {
+        expect(fingerprintOf(ANONYMOUS)).toBe(fingerprintOf({ ...ANONYMOUS, buyer: undefined }));
+        expect(fingerprintOf(ANONYMOUS)).toBe(fingerprintOf(structuredClone(ANONYMOUS)));
+    });
+
+    it('differs from the same sale with a buyer', () => {
+        expect(fingerprintOf(ANONYMOUS)).not.toBe(fingerprintOf({ ...ANONYMOUS, buyer: BODY.buyer }));
+    });
+
+    it('does not change the fingerprint of a web payload', () => {
+        expect(fingerprintOf(BODY)).toBe(
+            JSON.stringify({
+                tripId: 'trip-1',
+                items: [
+                    ['GENERAL', 2],
+                    ['PREFERRED', 1],
+                ],
+                buyer: ['Ana Perez', 'ana@example.com'],
+                token: 'tok_success',
+            }),
+        );
+    });
+
+    it('keeps the key for an identical anonymous retry and renews it when a buyer is added', () => {
+        const newKey = counter();
+        const first = keyForAttempt(undefined, ANONYMOUS, newKey);
+        expect(keyForAttempt(first, structuredClone(ANONYMOUS), newKey).key).toBe(first.key);
+        expect(keyForAttempt(first, { ...ANONYMOUS, buyer: BODY.buyer }, newKey).key).not.toBe(first.key);
     });
 });

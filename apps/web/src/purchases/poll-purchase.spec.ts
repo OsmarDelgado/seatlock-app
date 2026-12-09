@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ApiError, NetworkError } from '../api/client';
 import type { Purchase, PurchaseStatus } from '../api/types';
-import { POLL_INTERVAL_MS, MAX_POLL_CHECKS, pollPurchase, type PollOutcome } from './poll-purchase';
+import { POLL_INTERVAL_MS, MAX_POLL_CHECKS, pollPurchase, pollUntilSettled, type PollOutcome } from './poll-purchase';
 
 function purchase(status: PurchaseStatus): Purchase {
     return {
@@ -181,5 +181,48 @@ describe('pollPurchase', () => {
         };
         await pollPurchase({ ...base, lookup, wait: () => Promise.resolve(), signal: controller.signal });
         expect(seen).toEqual([controller.signal]);
+    });
+});
+
+describe('pollUntilSettled', () => {
+    const wait = (): Promise<void> => Promise.resolve();
+
+    it('polls whatever read it is given, with the abort signal', async () => {
+        const controller = new AbortController();
+        const seen: (AbortSignal | undefined)[] = [];
+        const outcome = await pollUntilSettled({
+            fetchPurchase: (signal) => {
+                seen.push(signal);
+                return Promise.resolve(purchase('CONFIRMED'));
+            },
+            wait,
+            signal: controller.signal,
+        });
+        expect(outcome).toEqual({ kind: 'confirmed', purchase: purchase('CONFIRMED') });
+        expect(seen).toEqual([controller.signal]);
+    });
+
+    it('rethrows an error the caller declared fatal instead of skipping the tick', async () => {
+        const fatal = new ApiError({ status: 401, code: 'POS_KEY_INVALID' });
+        let reads = 0;
+        const polling = pollUntilSettled({
+            fetchPurchase: () => {
+                reads += 1;
+                return Promise.reject(fatal);
+            },
+            wait,
+            isFatal: (error) => error === fatal,
+        });
+        await expect(polling).rejects.toBe(fatal);
+        expect(reads).toBe(1);
+    });
+
+    it('still skips the ticks of errors that are not fatal', async () => {
+        const outcome = await pollUntilSettled({
+            fetchPurchase: () => Promise.reject(new NetworkError()),
+            wait,
+            isFatal: () => false,
+        });
+        expect(outcome).toEqual({ kind: 'gave-up' });
     });
 });

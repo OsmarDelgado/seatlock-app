@@ -64,14 +64,14 @@ export function clampQuantities(tiers: TierDetail[], quantities: Quantities): Qu
     return clamped;
 }
 
-function validateEmail(email: string): string | undefined {
+export function validateEmail(email: string): string | undefined {
     if (email.length > MAX_BUYER_EMAIL_LENGTH) {
         return `The email must have at most ${String(MAX_BUYER_EMAIL_LENGTH)} characters.`;
     }
     return EMAIL_SHAPE.test(email) ? undefined : 'Enter a valid email address, like name@example.com.';
 }
 
-function validateName(name: string): string | undefined {
+export function validateName(name: string): string | undefined {
     if (name === '') {
         return 'Enter the name of the buyer.';
     }

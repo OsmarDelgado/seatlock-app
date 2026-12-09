@@ -47,3 +47,21 @@ describe('describeError', () => {
         expect(describeError(new ApiError({ status: 502 })).retryable).toBe(true);
     });
 });
+
+describe('describeError for the cashier key', () => {
+    it('explains a missing or unknown key without retry', () => {
+        for (const code of ['POS_KEY_REQUIRED', 'POS_KEY_INVALID']) {
+            expect(describeError(apiError(401, code))).toEqual({
+                message: 'That cashier key is not valid.',
+                retryable: false,
+            });
+        }
+    });
+
+    it('explains an inactive cashier without retry', () => {
+        expect(describeError(apiError(403, 'CASHIER_INACTIVE'))).toEqual({
+            message: 'This cashier account is inactive.',
+            retryable: false,
+        });
+    });
+});

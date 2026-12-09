@@ -1,6 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ApiError, NetworkError, createPurchase, getTrips, lookupPurchase } from './client';
-import type { Purchase } from './types';
+import {
+    ApiError,
+    NetworkError,
+    createPosPurchase,
+    createPurchase,
+    getPosPurchase,
+    getPosPurchaseAt,
+    getTrips,
+    lookupPurchase,
+} from './client';
+import type { PosPurchase, Purchase } from './types';
 
 const PURCHASE = { folio: 'SLK-AAAA-BBBB-CCCC', status: 'CONFIRMED' } as Purchase;
 
@@ -114,5 +123,97 @@ describe('lookupPurchase', () => {
         const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
         expect(url).toBe('/api/purchases/lookup');
         expect(init.body).toBe(JSON.stringify({ folio: 'SLK-X', email: 'a@b.co' }));
+    });
+});
+
+const POS_KEY = 'secret-cashier-key-0001';
+const POS_PURCHASE = { folio: 'SLK-AAAA-BBBB-CCCC', status: 'CONFIRMED', channel: 'POS' } as PosPurchase;
+const POS_BODY = { tripId: 't', items: [{ tierCode: 'GENERAL', quantity: 1 }], payment: { token: 'tok_success' } };
+
+function problemResponse(status: number, code: string) {
+    return respond(status, { status, code, requestId: 'r1' }, {}, 'application/problem+json');
+}
+
+describe('createPosPurchase', () => {
+    it('posts to the POS endpoint with the cashier key and the idempotency key', async () => {
+        const fetchMock = stubFetch(respond(201, POS_PURCHASE, { Location: '/api/pos/purchases/SLK-AAAA-BBBB-CCCC' }));
+        const result = await createPosPurchase(POS_BODY, 'key-1', POS_KEY);
+        expect(result).toEqual({
+            status: 201,
+            purchase: POS_PURCHASE,
+            replayed: false,
+            location: '/api/pos/purchases/SLK-AAAA-BBBB-CCCC',
+        });
+        const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+        const headers = new Headers(init.headers);
+        expect(url).toBe('/api/pos/purchases');
+        expect(init.method).toBe('POST');
+        expect(headers.get('X-POS-Key')).toBe(POS_KEY);
+        expect(headers.get('Idempotency-Key')).toBe('key-1');
+        expect(init.body).toBe(JSON.stringify(POS_BODY));
+    });
+
+    it('exposes 202, the replay header and a missing Location', async () => {
+        stubFetch(respond(202, POS_PURCHASE, { 'Idempotent-Replayed': 'true' }));
+        const result = await createPosPurchase(POS_BODY, 'key-1', POS_KEY);
+        expect(result).toMatchObject({ status: 202, replayed: true, location: undefined });
+    });
+
+    it.each([
+        [401, 'POS_KEY_REQUIRED'],
+        [401, 'POS_KEY_INVALID'],
+        [403, 'CASHIER_INACTIVE'],
+        [402, 'PAYMENT_DECLINED'],
+    ])('maps %s %s to an ApiError that never carries the key', async (status, code) => {
+        stubFetch(problemResponse(status, code));
+        const error = await createPosPurchase(POS_BODY, 'key-1', POS_KEY).catch((caught: unknown) => caught);
+        expect(error).toBeInstanceOf(ApiError);
+        expect(error).toMatchObject({ status, code });
+        expect(JSON.stringify(error)).not.toContain(POS_KEY);
+        expect((error as Error).message).not.toContain(POS_KEY);
+    });
+
+    it('throws a NetworkError without the key when fetch fails', async () => {
+        stubFetch(new TypeError(`Failed to fetch with ${POS_KEY}`));
+        const error = await createPosPurchase(POS_BODY, 'key-1', POS_KEY).catch((caught: unknown) => caught);
+        expect(error).toBeInstanceOf(NetworkError);
+        expect((error as Error).message).not.toContain(POS_KEY);
+    });
+});
+
+describe('getPosPurchase', () => {
+    it('reads the sale by folio with the cashier key in the header, never in the URL', async () => {
+        const fetchMock = stubFetch(respond(200, POS_PURCHASE));
+        await expect(getPosPurchase('SLK-AAAA-BBBB-CCCC', POS_KEY)).resolves.toEqual(POS_PURCHASE);
+        const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+        expect(url).toBe('/api/pos/purchases/SLK-AAAA-BBBB-CCCC');
+        expect(url).not.toContain(POS_KEY);
+        expect(init.method ?? 'GET').toBe('GET');
+        expect(new Headers(init.headers).get('X-POS-Key')).toBe(POS_KEY);
+    });
+
+    it('maps 404 PURCHASE_NOT_FOUND to an ApiError', async () => {
+        stubFetch(problemResponse(404, 'PURCHASE_NOT_FOUND'));
+        const error = await getPosPurchase('SLK-0000-0000-0000', POS_KEY).catch((caught: unknown) => caught);
+        expect(error).toMatchObject({ status: 404, code: 'PURCHASE_NOT_FOUND' });
+        expect(JSON.stringify(error)).not.toContain(POS_KEY);
+    });
+
+    it('passes the abort signal through', async () => {
+        const fetchMock = stubFetch(respond(200, POS_PURCHASE));
+        const controller = new AbortController();
+        await getPosPurchase('SLK-AAAA-BBBB-CCCC', POS_KEY, controller.signal);
+        const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+        expect(init.signal).toBe(controller.signal);
+    });
+});
+
+describe('getPosPurchaseAt', () => {
+    it('reads the path it is given, relative to the API prefix', async () => {
+        const fetchMock = stubFetch(respond(200, POS_PURCHASE));
+        await getPosPurchaseAt('/pos/purchases/SLK-AAAA-BBBB-CCCC', POS_KEY);
+        const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+        expect(url).toBe('/api/pos/purchases/SLK-AAAA-BBBB-CCCC');
+        expect(new Headers(init.headers).get('X-POS-Key')).toBe(POS_KEY);
     });
 });
