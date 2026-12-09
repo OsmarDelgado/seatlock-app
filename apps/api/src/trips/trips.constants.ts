@@ -1,5 +1,7 @@
 export const DEFAULT_PAGE_SIZE = 20;
 export const MAX_PAGE_SIZE = 50;
+/** Upper bound of `page`: with the largest page size it still reaches 50,000 trips and avoids huge OFFSETs. */
+export const MAX_PAGE = 1000;
 
 /**
  * The only ORDER BY clauses the search may use. SQL never receives a sort coming from the request:

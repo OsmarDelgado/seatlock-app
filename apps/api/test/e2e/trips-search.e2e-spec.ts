@@ -2,6 +2,7 @@ import type { NestNodeApplication } from '@nestjs/platform-node';
 import request from 'supertest';
 import type { DataSource } from 'typeorm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { MAX_PAGE } from '../../src/trips/trips.constants.js';
 import { createTestApp } from '../helpers/create-test-app.js';
 import { createTestDataSource, truncateAllTables } from '../helpers/database.js';
 import { insertTripWithTiers, minutesFromNow } from '../helpers/fixtures.js';
@@ -168,6 +169,7 @@ describe('GET /api/trips', () => {
         ['a date with a time', { date: '2031-03-10T00:00' }],
         ['page 0', { page: '0' }],
         ['a fractional page', { page: '1.5' }],
+        ['a page beyond the maximum', { page: String(MAX_PAGE + 1) }],
         ['limit above 50', { limit: '51' }],
         ['limit 0', { limit: '0' }],
         ['a non-numeric limit', { limit: 'ten' }],
@@ -178,6 +180,10 @@ describe('GET /api/trips', () => {
 
         expect(response.status).toBe(400);
         expect(response.body).toMatchObject({ code: 'VALIDATION_ERROR' });
+    });
+
+    it('accepts the maximum page', async () => {
+        expect((await search({ page: String(MAX_PAGE) })).status).toBe(200);
     });
 
     it('accepts the maximum limit of 50', async () => {

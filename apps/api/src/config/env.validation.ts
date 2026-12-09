@@ -10,6 +10,7 @@ import {
     Max,
     Min,
     MinLength,
+    registerDecorator,
     validateSync,
 } from 'class-validator';
 
@@ -27,6 +28,33 @@ function toBoolean({ value }: { value: unknown }): unknown {
         return false;
     }
     return value;
+}
+
+function isKnownTimeZone(value: unknown): boolean {
+    if (typeof value !== 'string' || value.trim() === '') {
+        return false;
+    }
+    try {
+        new Intl.DateTimeFormat('en-US', { timeZone: value });
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+/** Fails startup on a time zone name the runtime cannot resolve, instead of failing on the first search. */
+function IsTimeZone() {
+    return (target: object, propertyName: string): void => {
+        registerDecorator({
+            name: 'isTimeZone',
+            target: target.constructor,
+            propertyName,
+            validator: {
+                validate: isKnownTimeZone,
+                defaultMessage: () => `${propertyName} must be a valid IANA time zone name`,
+            },
+        });
+    };
 }
 
 /**
@@ -109,6 +137,7 @@ export class EnvironmentVariables {
 
     @IsString()
     @IsNotEmpty()
+    @IsTimeZone()
     BUSINESS_TIMEZONE = 'America/Mexico_City';
 
     /** Plaintext POS key of the development cashier. Only the seed script needs it (and then requires it). */

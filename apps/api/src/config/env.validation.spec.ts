@@ -35,6 +35,14 @@ describe('validateEnv', () => {
         expect(() => validateEnv({ ...requiredVars, JOBS_ENABLED: 'yes' })).toThrow(/JOBS_ENABLED/);
     });
 
+    it.each(['America/Mexico_City', 'UTC', 'america/mexico_city'])('accepts the time zone %s', (zone) => {
+        expect(validateEnv({ ...requiredVars, BUSINESS_TIMEZONE: zone }).BUSINESS_TIMEZONE).toBe(zone);
+    });
+
+    it.each(['Mars/Olympus_Mons', 'Mexico City', 'not a zone'])('rejects the unknown time zone %s', (zone) => {
+        expect(() => validateEnv({ ...requiredVars, BUSINESS_TIMEZONE: zone })).toThrow(/BUSINESS_TIMEZONE/);
+    });
+
     it('leaves SEED_POS_API_KEY optional for the API', () => {
         expect(validateEnv(requiredVars).SEED_POS_API_KEY).toBeUndefined();
         expect(validateEnv({ ...requiredVars, SEED_POS_API_KEY: 'dev-pos-key-0123456789' }).SEED_POS_API_KEY).toBe(
