@@ -3,7 +3,7 @@ import { maskBuyerEmail, maskBuyerName } from './buyer-masking.js';
 
 describe('maskBuyerName', () => {
     it('keeps two letters of the first name and the initial of the last one', () => {
-        expect(maskBuyerName('Osmar Medina')).toBe('Os*** M.');
+        expect(maskBuyerName('Maria Lopez')).toBe('Ma*** L.');
     });
 
     it('uses the last word as the surname when there are several', () => {
@@ -11,7 +11,7 @@ describe('maskBuyerName', () => {
     });
 
     it('masks a single word without an initial', () => {
-        expect(maskBuyerName('Osmar')).toBe('Os***');
+        expect(maskBuyerName('Maria')).toBe('Ma***');
     });
 
     it('handles one-letter names and surrounding whitespace', () => {
@@ -30,7 +30,7 @@ describe('maskBuyerName', () => {
 
 describe('maskBuyerEmail', () => {
     it('keeps the first character of the local part and the whole domain', () => {
-        expect(maskBuyerEmail('osmar@gmail.com')).toBe('o***@gmail.com');
+        expect(maskBuyerEmail('maria@example.com')).toBe('m***@example.com');
     });
 
     it('splits on the last @', () => {

@@ -6,7 +6,7 @@ function firstCodePoints(value: string, count: number): string {
     return Array.from(value).slice(0, count).join('');
 }
 
-/** `Osmar Medina` becomes `Os*** M.`; a single word becomes `Os***`. Blank or absent names give null. */
+/** `Maria Lopez` becomes `Ma*** L.`; a single word becomes `Ma***`. Blank or absent names give null. */
 export function maskBuyerName(name: string | null): string | null {
     const words = (name ?? '').trim().split(/\s+/).filter(Boolean);
     if (words.length === 0) {
@@ -19,7 +19,7 @@ export function maskBuyerName(name: string | null): string | null {
     return `${masked} ${firstCodePoints(words[words.length - 1], 1)}.`;
 }
 
-/** `osmar@gmail.com` becomes `o***@gmail.com`; anything without a domain reveals nothing. */
+/** `maria@example.com` becomes `m***@example.com`; anything without a domain reveals nothing. */
 export function maskBuyerEmail(email: string | null): string | null {
     if (email === null) {
         return null;

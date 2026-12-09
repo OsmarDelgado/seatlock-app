@@ -7,7 +7,7 @@ import { createTestDataSource, truncateAllTables } from '../helpers/database.js'
 import { insertTripWithTiers, minutesFromNow } from '../helpers/fixtures.js';
 import { postLookup, postPurchase, purchaseBody } from '../helpers/purchases.js';
 
-const BUYER_EMAIL = 'Osmar@Gmail.com';
+const BUYER_EMAIL = 'Maria@Example.com';
 const UNKNOWN_FOLIO = 'SLK-0000-0000-0000';
 
 interface LookupBody {
@@ -61,14 +61,17 @@ describe('POST /api/purchases/lookup', () => {
             expect(response.status).toBe(200);
             expect(body).toMatchObject({ folio, status: 'CONFIRMED', channel: 'WEB' });
             expect(body.tickets).toHaveLength(1);
-            expect(body.buyer).toEqual({ name: 'Os*** M.', email: 'o***@gmail.com' });
-            expect(JSON.stringify(response.body).toLowerCase()).not.toContain('osmar@gmail.com');
+            expect(body.buyer).toEqual({ name: 'Ma*** L.', email: 'm***@example.com' });
+            expect(JSON.stringify(response.body).toLowerCase()).not.toContain('maria@example.com');
         });
 
         it('matches a lower-case folio and an email with other case and surrounding whitespace', async () => {
             const folio = await createPurchase('tok_success');
 
-            const response = await postLookup(app, { folio: ` ${folio.toLowerCase()} `, email: '  OSMAR@gmail.COM ' });
+            const response = await postLookup(app, {
+                folio: ` ${folio.toLowerCase()} `,
+                email: '  MARIA@example.COM ',
+            });
 
             expect(response.status).toBe(200);
             expect((response.body as LookupBody).folio).toBe(folio);

@@ -8,7 +8,7 @@ const BASE_INPUT: RequestHashInput = {
         { tierCode: 'GENERAL', quantity: 2 },
         { tierCode: 'PREFERRED', quantity: 1 },
     ],
-    buyer: { name: 'Osmar Delgado', email: 'osmar@example.com' },
+    buyer: { name: 'Maria Lopez', email: 'maria@example.com' },
     paymentToken: 'tok_success',
 };
 
@@ -32,11 +32,11 @@ describe('computeRequestHash', () => {
     });
 
     it('does not depend on the email case or surrounding whitespace', () => {
-        expect(hashWith({ buyer: { name: 'Osmar Delgado', email: '  OSMAR@Example.COM ' } })).toBe(baseHash);
+        expect(hashWith({ buyer: { name: 'Maria Lopez', email: '  MARIA@Example.COM ' } })).toBe(baseHash);
     });
 
     it('does not depend on whitespace around the buyer name', () => {
-        expect(hashWith({ buyer: { name: ' Osmar Delgado  ', email: 'osmar@example.com' } })).toBe(baseHash);
+        expect(hashWith({ buyer: { name: ' Maria Lopez  ', email: 'maria@example.com' } })).toBe(baseHash);
     });
 
     it('treats a missing buyer like a null buyer', () => {
@@ -50,8 +50,8 @@ describe('computeRequestHash', () => {
         ['trip', { tripId: '0a1b2c3d-4e5f-4a6b-8c7d-8e9f0a1b2c3d' }],
         ['quantity', { items: [{ tierCode: 'GENERAL', quantity: 3 }, BASE_INPUT.items[1]] }],
         ['tier code', { items: [{ tierCode: 'GENERAL', quantity: 2 }] }],
-        ['buyer name', { buyer: { name: 'Another Buyer', email: 'osmar@example.com' } }],
-        ['buyer email', { buyer: { name: 'Osmar Delgado', email: 'other@example.com' } }],
+        ['buyer name', { buyer: { name: 'Another Buyer', email: 'maria@example.com' } }],
+        ['buyer email', { buyer: { name: 'Maria Lopez', email: 'other@example.com' } }],
     ])('changes when the %s changes', (_field, overrides) => {
         expect(hashWith(overrides)).not.toBe(baseHash);
     });

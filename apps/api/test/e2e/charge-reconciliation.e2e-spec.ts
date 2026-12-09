@@ -23,7 +23,7 @@ import {
     tierCounters,
 } from '../helpers/purchases.js';
 
-const BUYER_EMAIL = 'osmar@gmail.com';
+const BUYER_EMAIL = 'maria@example.com';
 const POS_KEY = 'ana-pos-key-0123456789';
 
 interface StoredPurchase {
@@ -142,7 +142,7 @@ describe('charge reconciliation', () => {
             expect(deferred).toHaveProperty('requestId');
             expect(deferred).toHaveProperty('purchaseId');
             const serialized = JSON.stringify(deferred);
-            for (const secret of [BUYER_EMAIL, 'Osmar', 'tok_success', 'SELECT', 'deadlock']) {
+            for (const secret of [BUYER_EMAIL, 'Maria', 'tok_success', 'SELECT', 'deadlock']) {
                 expect(serialized).not.toContain(secret);
             }
         });
@@ -367,7 +367,7 @@ describe('charge reconciliation', () => {
             const finalized = entries.find((entry) => entry.event === 'purchase.finalized');
             expect(finalized).toMatchObject({ folio, channel: 'WEB' });
             expect(finalized).toHaveProperty('purchaseId');
-            expect(JSON.stringify(finalized)).not.toMatch(/osmar|tok_success/i);
+            expect(JSON.stringify(finalized)).not.toMatch(/maria|tok_success/i);
         });
 
         it('never expires a paid purchase, and confirms it even after expires_at', async () => {

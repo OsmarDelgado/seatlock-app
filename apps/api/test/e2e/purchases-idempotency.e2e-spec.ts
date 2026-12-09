@@ -126,7 +126,7 @@ describe('POST /api/purchases idempotency', () => {
                         { tierCode: 'PREFERRED', quantity: 1 },
                         { tierCode: 'GENERAL', quantity: 1 },
                     ],
-                    buyer: { name: 'Osmar Medina', email: 'Osmar@Gmail.com' },
+                    buyer: { name: 'Maria Lopez', email: 'Maria@Example.com' },
                 }),
                 key,
             );
@@ -138,7 +138,7 @@ describe('POST /api/purchases idempotency', () => {
                         { tierCode: 'GENERAL', quantity: 1 },
                         { tierCode: 'PREFERRED', quantity: 1 },
                     ],
-                    buyer: { name: ' Osmar Medina ', email: ' osmar@gmail.com ' },
+                    buyer: { name: ' Maria Lopez ', email: ' maria@example.com ' },
                 }),
                 key,
             );

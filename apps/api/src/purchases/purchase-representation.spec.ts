@@ -11,8 +11,8 @@ function record(overrides: Partial<PurchaseRecord> = {}): PurchaseRecord {
         channel: 'WEB',
         cashier: null,
         trip: { id: 't1', origin: 'Puebla', destination: 'Oaxaca', departureAt: new Date('2031-03-10T15:00:00Z') },
-        buyerName: 'Osmar Medina',
-        buyerEmail: 'osmar@gmail.com',
+        buyerName: 'Maria Lopez',
+        buyerEmail: 'maria@example.com',
         totalCents: 90000,
         currency: 'MXN',
         requestHash: 'h'.repeat(64),
@@ -33,8 +33,8 @@ describe('toPurchaseRepresentation', () => {
     it('masks the buyer and never exposes the stored clear text', () => {
         const representation = toPurchaseRepresentation(record());
 
-        expect(representation.buyer).toEqual({ name: 'Os*** M.', email: 'o***@gmail.com' });
-        expect(JSON.stringify(representation)).not.toContain('osmar@gmail.com');
+        expect(representation.buyer).toEqual({ name: 'Ma*** L.', email: 'm***@example.com' });
+        expect(JSON.stringify(representation)).not.toContain('maria@example.com');
         expect(JSON.stringify(representation)).not.toContain('Medina');
     });
 
@@ -62,7 +62,7 @@ describe('toPurchaseRepresentation for the point of sale', () => {
 
         expect(representation.channel).toBe('POS');
         expect(representation.cashier).toEqual({ id: 'c-1', name: 'Ana' });
-        expect(representation.buyer).toEqual({ name: 'Osmar Medina', email: 'osmar@gmail.com' });
+        expect(representation.buyer).toEqual({ name: 'Maria Lopez', email: 'maria@example.com' });
     });
 
     it('keeps an anonymous sale as a null buyer', () => {

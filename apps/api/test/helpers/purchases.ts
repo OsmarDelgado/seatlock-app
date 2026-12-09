@@ -12,7 +12,7 @@ export function purchaseBody(tripId: string, overrides: PurchaseBodyOverrides = 
     return {
         tripId,
         items: [{ tierCode: 'GENERAL', quantity: 1 }],
-        buyer: { name: 'Osmar Medina', email: 'Osmar@Gmail.com' },
+        buyer: { name: 'Maria Lopez', email: 'Maria@Example.com' },
         payment: { token: SUCCESS_TOKEN },
         ...overrides,
     };
