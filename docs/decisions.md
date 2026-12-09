@@ -53,6 +53,8 @@ converted with an explicit `@Type(() => Number)` and booleans accept only `true`
 
 ## ADR-004: Health endpoint answers 503 through `ServiceUnavailableException`
 
+**Status.** Superseded by ADR-009 (Phase 2): the 503 is now a `SERVICE_UNAVAILABLE` problem.
+
 **Context.** Services throw `DomainError`, translated by the global filter, which arrives in a later phase. The
 health check is an infrastructure probe, not a business rule.
 
@@ -129,3 +131,96 @@ again must never fail.
 - On an existing volume, `ON CONFLICT DO NOTHING` keeps the dates of the first run, so seeded trips eventually depart
   in the past (the cutoff trip after 20 minutes). Recreate the volume (`docker compose down -v`) to refresh them.
 - Changing `SEED_POS_API_KEY` on an existing volume does not update the stored hash for the same reason.
+
+## ADR-009: Error contract details (problem+json)
+
+**Context.** CLAUDE.md section 5 fixes the problem+json shape and the business codes, but not how framework and
+infrastructure failures (unknown route, oversized body, generic unique violation, database down) are coded, nor the
+RFC 9457 `type`.
+
+**Decision.**
+
+- `type` is always `about:blank`, so `title` is the HTTP status phrase (`Not Found`); `code` carries the meaning.
+- Extra codes outside the section 5 table, all non-business:
+  - `NOT_FOUND` (404): no route matches.
+  - `PAYLOAD_TOO_LARGE` (413): JSON body over 16 kb.
+  - `CONFLICT` (409): Postgres 23505 on any constraint (section 5 gives the status, not a code).
+  - `REQUEST_REJECTED`: any other framework 4xx (405, 414, 415...), keeping its status.
+  - `SERVICE_UNAVAILABLE` (503): `GET /health` when the database does not answer. The body keeps `db: 'down'` as an
+    extension; container healthchecks only read the status code.
+- A framework 400 (validation, malformed JSON) is `VALIDATION_ERROR`; a framework 5xx is hidden behind
+  `INTERNAL_ERROR`.
+- Only `DomainError` carries `detail` (its message). Framework, database and unknown errors never expose their
+  message. Validation errors add an `errors` extension `[{ field, messages }]` with dotted paths and
+  class-validator's default messages, which never contain the rejected value.
+- Reserved members (`type`, `title`, `status`, `code`, `detail`, `requestId`) always win over extensions. Section 5
+  lists a `status` extension for `PAYMENT_DECLINED`, which collides with the RFC `status` member: Phase 3 must name
+  it differently (e.g. `purchaseStatus`).
+- 500s are logged with event `http.internal_error`, the `requestId`, the error class name and, for Postgres, the
+  SQLSTATE and constraint name. Messages and stacks are not logged because they can hold SQL or input values.
+- `X-Request-Id` is honored when it matches `^[A-Za-z0-9._-]{1,64}$`, otherwise replaced by `randomUUID()`. The id is
+  kept in a `WeakMap` keyed by the request object and the middleware is typed with `node:http` only, so it works on
+  any node-based adapter. The filter assigns the id itself when a request fails before the middleware runs.
+- Constraint names live in `common/database-constraints.ts`. The initial migration keeps them as literals: importing
+  them would require interpolating into its SQL.
+
+**Consequences.** Clients can switch on `code` for every error, including infrastructure ones; debugging a 500
+needs the request id to find the log line.
+
+## ADR-010: Trip search details
+
+**Context.** CLAUDE.md section 7 fixes the local-day window, the case-insensitive exact match and the default order,
+but not how cancelled trips, ties or trips without tiers behave.
+
+**Decision.**
+
+- The local-day window stays in SQL exactly as section 7 writes it, with `BUSINESS_TIMEZONE` passed as a parameter
+  (`AT TIME ZONE $4`). No TypeScript date arithmetic exists, so there is no `departure-window.ts`; the unit tests
+  cover the input instead (`trips/calendar-date.ts`: `YYYY-MM-DD` that names a real day, years 0001 to 9999), and
+  E2E tests cover the local-midnight boundaries.
+- Cancelled trips are listed with their `status`: the contract returns `status`, and hiding them is a UI choice.
+- Order: `departure_at ASC, id ASC`; the `id` tiebreaker keeps pages stable for trips that depart together. The
+  repository picks the clause from the `TripSearchOrder` allowlist in `trips.constants.ts`. The constant fragments
+  (filters and order) are the only text placed into the SQL; every value is a bound parameter.
+- `currency` is the currency of the cheapest tier; `minPriceCents` and `currency` are `null` for a trip without
+  tiers (the seed never creates one), and its `availableTotal` is 0.
+- `total` comes from a separate `count(*)` with the same filters, so a page past the end still reports it.
+
+**Consequences.** Two queries per search; both use the route index when origin and destination are given.
+
+## ADR-011: Trip detail and availability
+
+**Context.** CLAUDE.md section 5 fixes the payload of `GET /trips/:id` and `/availability` but not the tier order
+or where the sales window is computed.
+
+**Decision.**
+
+- Tiers are ordered by `price_cents ASC, code ASC`: the cheapest option first, stable for equal prices.
+- `salesOpen` is `trips/sales-window.ts`, a pure function of `departureAt`, `status`, `now` and the cutoff: open only
+  while `SCHEDULED` and `now < departureAt - SALES_CUTOFF_MINUTES`, so exactly at the cutoff it is closed. The
+  service passes `new Date()`; Phase 3 re-checks the rule in SQL inside the purchase transaction.
+- `:id` is validated as UUID v4 through a params DTO, so a malformed id is a 400 `VALIDATION_ERROR` and an unknown
+  one a 404 `TRIP_NOT_FOUND`. The fixed seed ids were checked and already are valid v4 (a unit test guards it).
+
+**Consequences.** The availability shown is informational: the conditional `UPDATE` in Phase 3 is the real check.
+
+## ADR-012: Repositories use typed raw SQL
+
+**Context.** CLAUDE.md section 8 allowed SQL or the TypeORM QueryBuilder in repositories. The purchase flow
+(section 6) needs `INSERT ... ON CONFLICT DO NOTHING RETURNING`, a `SAVEPOINT`, conditional `UPDATE ... RETURNING`
+and `FOR UPDATE SKIP LOCKED`, where reading the exact statement is what makes the concurrency guarantees
+reviewable. Read queries with aggregates (`MIN`, `SUM`, `array_agg`) would need `getRawMany()`, which also returns
+untyped rows.
+
+**Decision.**
+
+- Every repository writes typed raw SQL: the result is assigned to a row type declared next to the repository and
+  mapped to a domain object before it leaves (section 8, typed SQL). One style across modules keeps them predictable.
+- Values are always bound parameters (`$n`). The only text placed into a statement is a constant fragment defined in
+  code, such as the shared trip-search filters or a clause picked from the `TripSearchOrder` allowlist; nothing that
+  comes from a request is ever interpolated.
+- Optional filters use the `($n::type IS NULL OR ...)` pattern. `pg` sends unnamed statements, which PostgreSQL plans
+  with the actual parameter values, so the null branches fold away and the route index stays usable.
+
+**Consequences.** No query-builder abstraction to learn; the SQL in the code is the SQL that runs. Column renames are
+not caught by the compiler, so the E2E tests are the safety net for every query.

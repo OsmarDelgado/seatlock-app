@@ -38,6 +38,7 @@ describe('GET /api/health', () => {
             .send(body);
 
         expect(response.status).toBe(413);
+        expect(response.body).toMatchObject({ code: 'PAYLOAD_TOO_LARGE' });
     });
 
     it('serves the OpenAPI document outside production', async () => {
@@ -52,11 +53,12 @@ describe('GET /api/health', () => {
             await app.get(DataSource).destroy();
         });
 
-        it('returns 503 with db down', async () => {
+        it('returns a 503 SERVICE_UNAVAILABLE problem with db down', async () => {
             const response = await request(app.getHttpServer()).get('/api/health');
 
             expect(response.status).toBe(503);
-            expect(response.body).toEqual({ status: 'error', db: 'down' });
+            expect(response.headers['content-type']).toMatch(/^application\/problem\+json/);
+            expect(response.body).toMatchObject({ status: 503, code: 'SERVICE_UNAVAILABLE', db: 'down' });
         });
     });
 });
