@@ -73,6 +73,26 @@ interface IdRow {
     id: string;
 }
 
+export interface StalePurchase {
+    id: string;
+    folio: string;
+}
+
+export interface TierQuantity {
+    tierId: string;
+    quantity: number;
+}
+
+interface StalePurchaseRow {
+    id: string;
+    folio: string;
+}
+
+interface TierQuantityRow {
+    tier_id: string;
+    quantity: number;
+}
+
 interface PurchaseRow {
     id: string;
     folio: string;
@@ -296,6 +316,55 @@ export class PurchasesRepository {
             [purchaseItemId, code],
         );
         return rows.length === 1;
+    }
+
+    /**
+     * Locks the oldest PENDING_PAYMENT purchases whose reservation ended before `now`. `SKIP LOCKED` leaves the
+     * rows another expiry run (or a settling request) holds to whoever holds them.
+     */
+    async lockStalePending(manager: EntityManager, now: Date, limit: number): Promise<StalePurchase[]> {
+        const rows: StalePurchaseRow[] = await manager.query(
+            `
+            SELECT id, folio
+            FROM purchases
+            WHERE status = 'PENDING_PAYMENT' AND expires_at < $1
+            ORDER BY expires_at
+            LIMIT $2
+            FOR UPDATE SKIP LOCKED
+            `,
+            [now, limit],
+        );
+        return rows.map((row) => ({ id: row.id, folio: row.folio }));
+    }
+
+    /** Returns the ids that actually changed; the status guard keeps a settled purchase from expiring. */
+    async markExpired(manager: EntityManager, purchaseIds: string[]): Promise<string[]> {
+        const rows = await updateReturning<IdRow>(
+            manager,
+            `
+            UPDATE purchases
+            SET status = 'EXPIRED', updated_at = now()
+            WHERE id = ANY($1::uuid[]) AND status = 'PENDING_PAYMENT'
+            RETURNING id
+            `,
+            [purchaseIds],
+        );
+        return rows.map((row) => row.id);
+    }
+
+    /** Seats per tier held by the purchases, in ascending tier id (the global lock order). */
+    async sumItemsByTier(manager: EntityManager, purchaseIds: string[]): Promise<TierQuantity[]> {
+        const rows: TierQuantityRow[] = await manager.query(
+            `
+            SELECT tier_id, SUM(quantity)::int AS quantity
+            FROM purchase_items
+            WHERE purchase_id = ANY($1::uuid[])
+            GROUP BY tier_id
+            ORDER BY tier_id
+            `,
+            [purchaseIds],
+        );
+        return rows.map((row) => ({ tierId: row.tier_id, quantity: row.quantity }));
     }
 
     async findById(purchaseId: string): Promise<PurchaseRecord | null> {

@@ -22,3 +22,6 @@ export const FieldMaxLength = {
     buyerEmail: 254,
     paymentToken: 128,
 } as const;
+
+/** Stale purchases expired per run; a backlog is cleared by the next runs (CLAUDE.md section 6). */
+export const EXPIRY_BATCH_SIZE = 100;

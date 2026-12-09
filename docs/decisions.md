@@ -290,3 +290,37 @@ timeouts and the old `status` extension are handled.
 **Consequences.** A trip whose tiers use different currencies fails the purchase with a 500; the schema allows it but
 the seed and the API never create one. A web purchase that expires while its charge is in flight answers 409 and keeps
 `refund_required` for a later reconciliation (Phase 3, expiry job).
+
+## ADR-015: Purchase lookup and reservation expiry
+
+**Context.** Phase 3 adds the public lookup by folio and the expiry of stale reservations (CLAUDE.md sections 5 and
+6). Both leave details open: what the lookup may reveal, how overlapping expiry runs stay safe, and what a request
+sees when its reservation expires while the charge is in flight.
+
+**Decision.**
+
+- **Lookup normalization.** The folio is trimmed and upper-cased and the email trimmed and lower-cased, then both are
+  matched together in one SQL statement (`folio = $1 AND buyer_email = $2`). An unknown folio and a wrong email take
+  the same path and throw the same `PURCHASE_NOT_FOUND` with a fixed message, so the two bodies differ only in
+  `requestId`. A POS purchase has no buyer email and can never match. A malformed folio or email is a 400 (the folio
+  shape check does not reveal whether a folio exists).
+- **Current state, any status.** The lookup returns PENDING_PAYMENT, CONFIRMED, PAYMENT_FAILED and EXPIRED purchases
+  with 200 and the buyer masked; `tickets` appear only when CONFIRMED. The log event `purchase.lookup` carries the
+  folio of a hit and never the email.
+- **`expireStale(now)` placement.** It lives in `ReservationExpiryService` (exported from `PurchasesModule`) and takes
+  the clock as an argument, so tests drive it directly and the Phase 8 cron job only calls it. No scheduler is
+  registered yet.
+- **Batch semantics.** One transaction locks up to 100 stale PENDING_PAYMENT purchases (`ORDER BY expires_at ... FOR
+UPDATE SKIP LOCKED`), marks them EXPIRED and releases their seats. Overlapping runs skip each other's rows, so no
+  seat is released twice, and a backlog above 100 is cleared by the next runs. Seats are released once per tier
+  (summed over the batch) in ascending tier id instead of per purchase: two concurrent runs with different purchases
+  would otherwise lock the same tiers in different orders and could deadlock. Purchases with `payment_result`
+  `UNKNOWN` expire like any other pending one. Logs: `reservation.expired` per purchase (id and folio) and
+  `reservation.expired_batch` with the count.
+- **Expiry during the charge.** The expiry run locks the purchase row, so the settlement of the request in flight
+  waits for it and then fails its `status = 'PENDING_PAYMENT'` guard. A SUCCEEDED charge answers 409
+  `PURCHASE_EXPIRED` and records `refund_required = true` with `payment_result = 'SUCCEEDED'`; a DECLINED charge
+  answers 402 with `purchaseStatus: 'EXPIRED'`. In both cases the seats were released once, by the expiry.
+
+**Consequences.** A SUCCEEDED charge after the expiry needs a manual or batch refund; nothing refunds it yet (README
+risks, Phase 8). The 100-purchase batch means a very large backlog takes several runs of the minute-level job.

@@ -3,36 +3,13 @@ import type { NestNodeApplication } from '@nestjs/platform-node';
 import type { DataSource } from 'typeorm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { MockPaymentGateway } from '../../src/payments/mock-payment.gateway.js';
-import { type ChargeOutcome, PAYMENT_GATEWAY, type PaymentGateway } from '../../src/payments/payment-gateway.port.js';
+import { PAYMENT_GATEWAY } from '../../src/payments/payment-gateway.port.js';
 import { assertInventoryInvariant } from '../helpers/assert-inventory-invariant.js';
+import { ControlledGateway } from '../helpers/controlled-gateway.js';
 import { createTestApp } from '../helpers/create-test-app.js';
 import { createTestDataSource, truncateAllTables } from '../helpers/database.js';
 import { insertTripWithTiers, minutesFromNow } from '../helpers/fixtures.js';
 import { countRows, postPurchase, purchaseBody, tierCounters } from '../helpers/purchases.js';
-
-/** A gateway that holds every charge until the test releases it, to keep a request in flight. */
-class ControlledGateway implements PaymentGateway {
-    charges = 0;
-    private release: () => void = () => undefined;
-    private signalStarted: () => void = () => undefined;
-    readonly started = new Promise<void>((resolve) => {
-        this.signalStarted = resolve;
-    });
-    private readonly gate = new Promise<void>((resolve) => {
-        this.release = resolve;
-    });
-
-    async charge(): Promise<ChargeOutcome> {
-        this.charges += 1;
-        this.signalStarted();
-        await this.gate;
-        return { result: 'SUCCEEDED', reference: 'ref_controlled' };
-    }
-
-    open(): void {
-        this.release();
-    }
-}
 
 describe('POST /api/purchases idempotency', () => {
     let app: NestNodeApplication;
