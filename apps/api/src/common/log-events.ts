@@ -14,6 +14,7 @@ export const LogEvent = {
     PurchaseDeclined: 'purchase.declined',
     PurchasePaymentUnknown: 'purchase.payment_unknown',
     PurchaseRefundRequired: 'purchase.refund_required',
+    PurchaseReplayed: 'purchase.replayed',
     PurchaseFolioCollision: 'purchase.folio_collision',
 } as const;
 

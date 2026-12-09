@@ -19,7 +19,14 @@ import { PricingService } from './pricing.service.js';
 import { type PurchaseOutcome } from './purchase-outcome.js';
 import { assertPurchaseLimits } from './purchase-limits.js';
 import { toPurchaseRepresentation } from './purchase-representation.js';
-import { MAX_FOLIO_ATTEMPTS, MAX_TICKET_CODE_ATTEMPTS, WEB_IDEMPOTENCY_SCOPE } from './purchases.constants.js';
+import {
+    IDEMPOTENT_REPLAYED_HEADER,
+    IN_USE_RETRY_AFTER_SECONDS,
+    MAX_FOLIO_ATTEMPTS,
+    MAX_TICKET_CODE_ATTEMPTS,
+    RETRY_AFTER_HEADER,
+    WEB_IDEMPOTENCY_SCOPE,
+} from './purchases.constants.js';
 import { PurchasesRepository, type PurchaseItemToSettle, type PurchaseRecord } from './purchases.repository.js';
 import { withTimeout } from './with-timeout.js';
 
@@ -78,11 +85,7 @@ export class PurchasesService {
             this.reserve(manager, command, requestHash),
         );
         if (reserved === null) {
-            // Safe placeholder: never charge twice. The idempotency resolution replaces it.
-            throw new DomainError(
-                ErrorCode.IdempotencyKeyInUse,
-                'A request with this Idempotency-Key was already received.',
-            );
+            return this.resolveExisting(command, requestHash);
         }
 
         const context: LogContext = { requestId: command.requestId, purchaseId: reserved.id, folio: reserved.folio };
@@ -200,6 +203,61 @@ export class PurchasesService {
             }
             return { tier, quantity: item.quantity };
         });
+    }
+
+    // ---- Idempotency resolution (the INSERT did not insert) -----------------------------------------
+
+    /**
+     * Answers a repeated Idempotency-Key from the stored purchase. The request hash is compared first, and
+     * nothing on this path ever reaches the payment gateway: a replay can never charge again.
+     */
+    private async resolveExisting(command: CreatePurchaseCommand, requestHash: string): Promise<PurchaseOutcome> {
+        const existing = await this.purchases.findByIdempotencyKey(WEB_IDEMPOTENCY_SCOPE, command.idempotencyKey);
+        if (existing === null || isStillCharging(existing)) {
+            throw new DomainError(
+                ErrorCode.IdempotencyKeyInUse,
+                'A request with this Idempotency-Key is still being processed.',
+                {},
+                { [RETRY_AFTER_HEADER]: IN_USE_RETRY_AFTER_SECONDS },
+            );
+        }
+        if (existing.requestHash !== requestHash) {
+            throw new DomainError(
+                ErrorCode.IdempotencyKeyReused,
+                'This Idempotency-Key was already used with a different request.',
+            );
+        }
+        this.logger.log({
+            event: LogEvent.PurchaseReplayed,
+            requestId: command.requestId,
+            purchaseId: existing.id,
+            folio: existing.folio,
+        });
+        return this.replay(existing);
+    }
+
+    private replay(existing: PurchaseRecord): PurchaseOutcome {
+        const replayHeaders = { [IDEMPOTENT_REPLAYED_HEADER]: 'true' };
+        switch (existing.status) {
+            case PurchaseStatus.Confirmed:
+                return { status: 201, replayed: true, purchase: toPurchaseRepresentation(existing) };
+            case PurchaseStatus.PendingPayment:
+                return { status: 202, replayed: true, purchase: toPurchaseRepresentation(existing) };
+            case PurchaseStatus.PaymentFailed:
+                throw new DomainError(
+                    ErrorCode.PaymentDeclined,
+                    'The payment was declined.',
+                    { folio: existing.folio, purchaseStatus: existing.status },
+                    replayHeaders,
+                );
+            case PurchaseStatus.Expired:
+                throw new DomainError(
+                    ErrorCode.PurchaseExpired,
+                    'The reservation expired before the payment was confirmed.',
+                    { folio: existing.folio },
+                    replayHeaders,
+                );
+        }
     }
 
     // ---- Charge: never inside a transaction ----------------------------------------------------------
@@ -327,6 +385,11 @@ export class PurchasesService {
         }
         return record;
     }
+}
+
+/** Another request owns the key and has not recorded a payment result yet (it is still between A and B). */
+function isStillCharging(purchase: PurchaseRecord): boolean {
+    return purchase.status === PurchaseStatus.PendingPayment && purchase.paymentResult === null;
 }
 
 function compareIds(left: string, right: string): number {
