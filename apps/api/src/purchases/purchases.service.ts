@@ -397,7 +397,7 @@ export class PurchasesService {
         }
 
         if (!confirmed) {
-            return this.refundLateCharge(reserved, context);
+            return this.rejectLateCharge(reserved, context);
         }
         this.logger.log({ event: LogEvent.PurchaseConfirmed, ...context });
         return outcomeOf(201, false, await this.loadRecord(reserved.id), seller);
@@ -456,16 +456,20 @@ export class PurchasesService {
                 this.logger.log({ event: LogEvent.PurchaseConfirmed, ...context });
                 return outcomeOf(201, false, current, seller);
             case PurchaseStatus.PendingPayment:
+                this.logger.warn({ event: LogEvent.PurchaseConfirmationDeferred, ...context });
                 return outcomeOf(202, false, current, seller);
             case PurchaseStatus.Expired:
             case PurchaseStatus.PaymentFailed:
                 await this.purchases.markRefundRequired(this.dataSource.manager, reserved.id, reference);
-                return this.refundLateCharge(reserved, context);
+                return this.rejectLateCharge(reserved, context);
         }
     }
 
-    /** The money was taken but the purchase cannot be confirmed: the evidence is kept (see `markRefundRequired`). */
-    private refundLateCharge(reserved: ReservedPurchase, context: LogContext): never {
+    /**
+     * The money was taken but the purchase cannot be confirmed: logs the refund-required event and answers 409.
+     * It sets nothing itself: callers record the refund flag first (see `markRefundRequired`).
+     */
+    private rejectLateCharge(reserved: ReservedPurchase, context: LogContext): never {
         this.logger.warn({ event: LogEvent.PurchaseRefundRequired, ...context, code: ErrorCode.PurchaseExpired });
         throw new DomainError(ErrorCode.PurchaseExpired, 'The reservation expired before the payment was confirmed.', {
             folio: reserved.folio,
