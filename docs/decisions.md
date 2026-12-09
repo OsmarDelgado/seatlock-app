@@ -357,3 +357,47 @@ whose web channel has no resource addressable by folio alone. Several behaviours
 
 **Consequences.** The email must be re-entered on `/lookup` after the gave-up link, by design. Component behaviour
 (focus, aria-live) has no automated test.
+
+## ADR-017: Web redesign
+
+**Context.** After phase 5 the web app was restyled from a design reference (a light, calm system with cobalt
+primary, 8px spacing and 1px borders). The redesign is presentation only and is not one of the phases in
+CLAUDE.md §14, so it is recorded here instead of in the phase list. Routes, data flow, polling, checkout state and
+idempotency are unchanged.
+
+**Decision.**
+
+- **Tokens.** The design tokens live as CSS custom properties in `styles/tokens.css` (colours, an 8px spacing scale,
+  radii, the type scale, the focus ring). Styles are split into four flat files by responsibility: tokens, base
+  (reset and shell), components (card, button, field, notice, badge, stepper, option card, skeleton) and pages.
+  There is no CSS framework or UI library, and no new dependency.
+- **Fonts.** The design names Roboto and Roboto Mono, but they are not loaded: the nginx CSP is
+  `default-src 'self'` and Seatlock ships no web fonts. Text uses the system sans stack; the system monospace
+  stack is used only for folios and ticket codes.
+- **CSP constraints.** No inline `style` attributes, inline scripts or external assets. Icons are small inline SVG
+  components (`components/icons.tsx`) that are `aria-hidden` and take their colour from `currentColor`.
+- **Seat badges.** `seatAvailability` decides the badge: green above `LOW_SEATS_THRESHOLD` (5) seats, amber from one
+  to five, red when sold out or cancelled. Every badge carries text, so colour is never the only signal. Search
+  cards and checkout tier rows share the rule.
+- **Order summary lists only selected tiers.** The design showed unselected tiers at zero; the summary instead shows
+  "No tickets selected yet" until something is picked. It is sticky beside the form from 768px and a bar pinned to
+  the bottom on small screens.
+- **Ticket codes.** Codes are displayed grouped four by four (`formatTicketCode`) for reading. The grouping is
+  display only: copying, lookups and the API use the raw code.
+- **Accessibility kept.** Visible labels, `aria-describedby` on hints and errors, `role="alert"` and focus
+  management on errors and headings, `aria-live` regions, a visible 2px focus ring with 2px offset, 44px touch
+  targets and `prefers-reduced-motion` (skeleton and spinner animations stop).
+
+**Not built, on purpose.**
+
+- The segmented "state toggle" in each mockup (results, loading, empty, error and so on): a design-tool artefact.
+- Data the API does not provide: vehicle types ("Direct coach", "Express rail"), terminals, gates, durations and QR
+  codes. The result and trip pages show only fields the API returns.
+- The support-hours footer line; the footer is one line, "Seatlock · Transparent ticketing".
+- A "10 minutes" seat-hold claim: the hold time is configuration (`RESERVATION_TTL_SECONDS`), so copy stays generic.
+- "Per passenger" and "16-character folio" copy: prices are per ticket, the folio looks like `SLK-XXXX-XXXX-XXXX`, and
+  only ticket codes are 16 characters.
+
+**Consequences.** There is no visual regression tooling and no DOM test toolchain (see ADR-016), so the look of each
+page is checked by eye against the reference in the Docker stack. Layout rules rely on `:has()` for the selected
+option card and the mobile footer spacing, which every current browser supports.

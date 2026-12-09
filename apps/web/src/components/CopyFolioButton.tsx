@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { CopyIcon } from './icons';
 
 type CopyState = 'idle' | 'copied' | 'unavailable';
 
@@ -29,11 +30,12 @@ export function CopyFolioButton({ folio }: { folio: string }) {
         <>
             <button
                 type="button"
-                className="button button--secondary button--small"
+                className="button button--secondary"
                 onClick={() => {
                     void copy();
                 }}
             >
+                <CopyIcon />
                 Copy folio
             </button>
             <span className="muted copy-hint" role="status">

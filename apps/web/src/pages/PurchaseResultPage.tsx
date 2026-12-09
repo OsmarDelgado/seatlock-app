@@ -4,6 +4,8 @@ import { ApiError, lookupPurchase } from '../api/client';
 import type { Purchase } from '../api/types';
 import { EmptyNotice } from '../components/EmptyNotice';
 import { ErrorNotice } from '../components/ErrorNotice';
+import { GuidanceNotice } from '../components/GuidanceNotice';
+import { Notice } from '../components/Notice';
 import { PageHeading } from '../components/PageHeading';
 import { PurchaseSummary } from '../components/PurchaseSummary';
 import { usePurchasePolling, type FinalPollOutcome } from '../hooks/use-purchase-polling';
@@ -18,13 +20,13 @@ function ConfirmedPurchase({ purchase }: { purchase: Purchase }) {
     return (
         <>
             <PageHeading>Purchase confirmed</PageHeading>
-            <p className="notice notice--success" role="status">
-                Your seats are booked. Keep your folio: you need it, with your email, to find this purchase later.
-            </p>
+            <Notice tone="success" banner role="status" title="Your seats are booked">
+                <p>Keep your folio: you need it, with your email, to find this purchase later.</p>
+            </Notice>
             <PurchaseSummary purchase={purchase} />
-            <p>
-                <Link to="/">Book another trip</Link>
-            </p>
+            <Link to="/" className="button button--secondary page-action">
+                Book another trip
+            </Link>
         </>
     );
 }
@@ -34,13 +36,11 @@ function SettledPurchase({ purchase, heading }: { purchase: Purchase; heading: s
     return (
         <>
             <PageHeading>{heading}</PageHeading>
-            <p className={`notice notice--${guidance.tone}`} role={guidance.tone === 'error' ? 'alert' : 'status'}>
-                {guidance.message}
-            </p>
+            <GuidanceNotice purchase={purchase} banner role={guidance.tone === 'error' ? 'alert' : 'status'} />
             <PurchaseSummary purchase={purchase} />
-            <p>
-                <Link to="/">Search trips</Link>
-            </p>
+            <Link to="/" className="button button--secondary page-action">
+                Search trips
+            </Link>
         </>
     );
 }
@@ -88,9 +88,7 @@ function CheckNow({ folio, email, onSettled }: CheckNowProps) {
             >
                 {busy ? 'Checking…' : 'Check now'}
             </button>
-            <div aria-live="polite">
-                {stillPending && <p className="muted">Still confirming. Please check again in a moment.</p>}
-            </div>
+            <div aria-live="polite">{stillPending && <p>Still confirming. Please check again in a moment.</p>}</div>
             {failure !== undefined && <ErrorNotice error={failure} />}
         </>
     );
@@ -100,17 +98,17 @@ function CheckLater({ folio, email, onSettled, rateLimitedCopy }: CheckNowProps 
     return (
         <>
             <PageHeading>Payment still pending</PageHeading>
-            <div className="notice notice--info" role="status">
+            <Notice tone="warning" banner role="status">
                 <p>{CHECK_LATER_MESSAGE}</p>
                 {rateLimitedCopy !== undefined && <p>{rateLimitedCopy}</p>}
                 <p>
-                    Folio <strong>{folio}</strong>
+                    Folio <strong className="folio">{folio}</strong>
                 </p>
                 <CheckNow folio={folio} email={email} onSettled={onSettled} />
-            </div>
-            <p>
-                <Link to={`/lookup?folio=${encodeURIComponent(folio)}`}>Check this folio later</Link>
-            </p>
+            </Notice>
+            <Link to={`/lookup?folio=${encodeURIComponent(folio)}`} className="button button--secondary page-action">
+                Check this folio later
+            </Link>
         </>
     );
 }
@@ -122,12 +120,15 @@ function PendingPurchase({ purchase, email }: { purchase: Purchase; email: strin
         return (
             <>
                 <PageHeading>Confirming your payment</PageHeading>
-                <p className="notice notice--info" role="status" aria-live="polite">
-                    Confirming your payment… check {state.check} of {MAX_POLL_CHECKS}
-                </p>
-                <p className="muted">
-                    Your seats are held while we wait for the payment provider. Folio <strong>{purchase.folio}</strong>.
-                </p>
+                <Notice tone="info" banner role="status">
+                    <p>
+                        Confirming your payment… check {state.check} of {MAX_POLL_CHECKS}
+                    </p>
+                    <p>
+                        Your seats are held while we wait for the payment provider. Folio{' '}
+                        <strong className="folio">{purchase.folio}</strong>.
+                    </p>
+                </Notice>
             </>
         );
     }
@@ -166,12 +167,12 @@ function ExpiredReservation({ folio }: { folio: string }) {
     return (
         <>
             <PageHeading>Reservation expired</PageHeading>
-            <p className="notice notice--error" role="alert">
-                {expiredReservationMessage(folio)}
-            </p>
-            <p>
-                <Link to="/">Search trips</Link>
-            </p>
+            <Notice tone="warning" banner role="alert">
+                <p>{expiredReservationMessage(folio)}</p>
+            </Notice>
+            <Link to="/" className="button button--secondary page-action">
+                Search trips
+            </Link>
         </>
     );
 }

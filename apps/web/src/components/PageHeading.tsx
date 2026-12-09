@@ -14,7 +14,7 @@ export function PageHeading({ children }: PageHeadingProps) {
     }, [children]);
 
     return (
-        <h1 ref={heading} tabIndex={-1} className="page-heading">
+        <h1 ref={heading} tabIndex={-1}>
             {children}
         </h1>
     );

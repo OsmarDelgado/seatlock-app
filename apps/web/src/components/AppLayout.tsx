@@ -1,8 +1,5 @@
-import { NavLink, Outlet } from 'react-router';
-
-function navLinkClass({ isActive }: { isActive: boolean }): string {
-    return isActive ? 'site-nav__link site-nav__link--active' : 'site-nav__link';
-}
+import { Link, NavLink, Outlet } from 'react-router';
+import { TicketIcon } from './icons';
 
 export function AppLayout() {
     return (
@@ -12,18 +9,19 @@ export function AppLayout() {
             </a>
             <header className="site-header">
                 <div className="container site-header__inner">
-                    <NavLink to="/" className="brand">
+                    <Link to="/" className="brand">
+                        <TicketIcon />
                         Seatlock
-                    </NavLink>
+                    </Link>
                     <nav aria-label="Main">
                         <ul className="site-nav">
                             <li>
-                                <NavLink to="/" end className={navLinkClass}>
+                                <NavLink to="/" end className="site-nav__link">
                                     Search
                                 </NavLink>
                             </li>
                             <li>
-                                <NavLink to="/lookup" className={navLinkClass}>
+                                <NavLink to="/lookup" className="site-nav__link">
                                     Find my purchase
                                 </NavLink>
                             </li>
@@ -34,6 +32,9 @@ export function AppLayout() {
             <main id="main" className="container main">
                 <Outlet />
             </main>
+            <footer className="site-footer">
+                <p className="container">Seatlock · Transparent ticketing</p>
+            </footer>
         </>
     );
 }
