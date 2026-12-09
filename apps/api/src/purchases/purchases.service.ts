@@ -383,13 +383,18 @@ export class PurchasesService {
         seller: PurchaseSeller,
     ): Promise<PurchaseOutcome> {
         const reference = outcome.reference ?? null;
-        const confirmed = await this.dataSource.transaction('READ COMMITTED', async (manager) => {
-            if (await this.confirmation.confirmInTransaction(manager, reserved.id, reference)) {
-                return true;
-            }
-            await this.purchases.markRefundRequired(manager, reserved.id, reference);
-            return false;
-        });
+        let confirmed: boolean;
+        try {
+            confirmed = await this.dataSource.transaction('READ COMMITTED', async (manager) => {
+                if (await this.confirmation.confirmInTransaction(manager, reserved.id, reference)) {
+                    return true;
+                }
+                await this.purchases.markRefundRequired(manager, reserved.id, reference);
+                return false;
+            });
+        } catch (error) {
+            return this.deferConfirmation(reserved, reference, context, seller, error);
+        }
 
         if (!confirmed) {
             this.logger.warn({
@@ -407,6 +412,44 @@ export class PurchasesService {
         }
         this.logger.log({ event: LogEvent.PurchaseConfirmed, ...context });
         return outcomeOf(201, false, await this.loadRecord(reserved.id), seller);
+    }
+
+    /**
+     * Transaction B failed after the gateway took the money. The charge is recorded with one autocommit statement
+     * outside the failed transaction and the purchase stays PENDING_PAYMENT with its seats reserved: the customer
+     * gets a 202 and the finalization sweep confirms it later. Only when even that record fails is the original
+     * error rethrown (a 500) and the charge logged for manual reconciliation by its gateway key.
+     */
+    private async deferConfirmation(
+        reserved: ReservedPurchase,
+        reference: string | null,
+        context: LogContext,
+        seller: PurchaseSeller,
+        cause: unknown,
+    ): Promise<PurchaseOutcome> {
+        let recorded: boolean;
+        try {
+            recorded = await this.purchases.recordSucceededCharge(this.dataSource.manager, reserved.id, reference);
+        } catch {
+            this.logger.error({ event: LogEvent.PurchaseChargeUnrecorded, ...context });
+            throw cause;
+        }
+        if (!recorded) {
+            // The expiry job released the seats while Transaction B was failing: same outcome as a late charge.
+            await this.purchases.markRefundRequired(this.dataSource.manager, reserved.id, reference);
+            this.logger.warn({ event: LogEvent.PurchaseRefundRequired, ...context, code: ErrorCode.PurchaseExpired });
+            throw new DomainError(
+                ErrorCode.PurchaseExpired,
+                'The reservation expired before the payment was confirmed.',
+                { folio: reserved.folio },
+            );
+        }
+        this.logger.warn({
+            event: LogEvent.PurchaseConfirmationDeferred,
+            ...context,
+            errorType: errorTypeOf(cause),
+        });
+        return outcomeOf(202, false, await this.loadRecord(reserved.id), seller);
     }
 
     private async decline(reserved: ReservedPurchase, context: LogContext): Promise<PurchaseOutcome> {
@@ -475,6 +518,11 @@ function outcomeOf(
 function sellerLogFields(seller: PurchaseSeller): { channel: SalesChannel; cashierId?: string } {
     const cashierId = cashierIdOf(seller);
     return cashierId === null ? { channel: seller.channel } : { channel: seller.channel, cashierId };
+}
+
+/** Only the error type is logged: messages from the database layer may carry SQL. */
+function errorTypeOf(error: unknown): string {
+    return error instanceof Error ? error.name : 'unknown';
 }
 
 function keyInUse(): DomainError {

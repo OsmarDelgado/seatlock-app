@@ -11,6 +11,8 @@ export const LogEvent = {
     HealthDbDown: 'health.db_down',
     HttpInternalError: 'http.internal_error',
     PurchaseConfirmed: 'purchase.confirmed',
+    PurchaseConfirmationDeferred: 'purchase.confirmation_deferred',
+    PurchaseChargeUnrecorded: 'purchase.charge_unrecorded',
     PurchaseDeclined: 'purchase.declined',
     PurchasePaymentUnknown: 'purchase.payment_unknown',
     PurchaseRefundRequired: 'purchase.refund_required',

@@ -267,6 +267,28 @@ export class PurchasesRepository {
         return rows.length === 1;
     }
 
+    /**
+     * Records that the gateway took the money while the purchase stays PENDING_PAYMENT, so it is neither replayed
+     * as "still charging" nor expired. Guarded by the status: false means it is no longer pending.
+     */
+    async recordSucceededCharge(
+        manager: EntityManager,
+        purchaseId: string,
+        reference: string | null,
+    ): Promise<boolean> {
+        const rows = await updateReturning<IdRow>(
+            manager,
+            `
+            UPDATE purchases
+            SET payment_result = 'SUCCEEDED', payment_reference = $2, updated_at = now()
+            WHERE id = $1 AND status = 'PENDING_PAYMENT'
+            RETURNING id
+            `,
+            [purchaseId, reference],
+        );
+        return rows.length === 1;
+    }
+
     /** The charge succeeded after the reservation expired: keep the evidence so the money can be refunded. */
     async markRefundRequired(manager: EntityManager, purchaseId: string, reference: string | null): Promise<void> {
         await manager.query(
