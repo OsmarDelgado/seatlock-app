@@ -4,7 +4,7 @@ interface LoadingNoticeProps {
 
 export function LoadingNotice({ children }: LoadingNoticeProps) {
     return (
-        <p className="notice notice--loading" role="status">
+        <p className="loading-note" role="status">
             {children}
         </p>
     );

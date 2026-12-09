@@ -1,5 +1,6 @@
 import type { Ref } from 'react';
 import { describeError } from '../lib/error-messages';
+import { Notice } from './Notice';
 
 interface ErrorNoticeProps {
     error: unknown;
@@ -12,13 +13,13 @@ interface ErrorNoticeProps {
 export function ErrorNotice({ error, onRetry, ref }: ErrorNoticeProps) {
     const { message, retryable } = describeError(error);
     return (
-        <div className="notice notice--error" role="alert" tabIndex={-1} ref={ref}>
+        <Notice tone="error" role="alert" focusable ref={ref}>
             <p>{message}</p>
             {onRetry !== undefined && retryable && (
                 <button type="button" className="button button--secondary" onClick={onRetry}>
                     Try again
                 </button>
             )}
-        </div>
+        </Notice>
     );
 }
