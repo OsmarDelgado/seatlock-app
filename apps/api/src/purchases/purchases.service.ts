@@ -397,18 +397,7 @@ export class PurchasesService {
         }
 
         if (!confirmed) {
-            this.logger.warn({
-                event: LogEvent.PurchaseRefundRequired,
-                ...context,
-                code: ErrorCode.PurchaseExpired,
-            });
-            throw new DomainError(
-                ErrorCode.PurchaseExpired,
-                'The reservation expired before the payment was confirmed.',
-                {
-                    folio: reserved.folio,
-                },
-            );
+            return this.refundLateCharge(reserved, context);
         }
         this.logger.log({ event: LogEvent.PurchaseConfirmed, ...context });
         return outcomeOf(201, false, await this.loadRecord(reserved.id), seller);
@@ -435,14 +424,7 @@ export class PurchasesService {
             throw cause;
         }
         if (!recorded) {
-            // The expiry job released the seats while Transaction B was failing: same outcome as a late charge.
-            await this.purchases.markRefundRequired(this.dataSource.manager, reserved.id, reference);
-            this.logger.warn({ event: LogEvent.PurchaseRefundRequired, ...context, code: ErrorCode.PurchaseExpired });
-            throw new DomainError(
-                ErrorCode.PurchaseExpired,
-                'The reservation expired before the payment was confirmed.',
-                { folio: reserved.folio },
-            );
+            return this.resolveUnrecordedCharge(reserved, reference, context, seller);
         }
         this.logger.warn({
             event: LogEvent.PurchaseConfirmationDeferred,
@@ -450,6 +432,44 @@ export class PurchasesService {
             errorType: errorTypeOf(cause),
         });
         return outcomeOf(202, false, await this.loadRecord(reserved.id), seller);
+    }
+
+    /**
+     * The guarded UPDATE that records the charge matched no PENDING_PAYMENT row, so the purchase is no longer what
+     * Transaction B left it as. The real status decides, because a failed request does not mean a failed commit:
+     * - CONFIRMED: Transaction B committed and only its acknowledgement was lost (a connection dropped after
+     *   COMMIT). The purchase is complete, so the answer is the 201 it would have been.
+     * - PENDING_PAYMENT: another writer already recorded the payment; the finalization sweep completes it (202).
+     * - EXPIRED: the expiry job released the seats first, the late-charge case.
+     * - Anything else (PAYMENT_FAILED) cannot hold a successful charge: it is flagged for refund like a late
+     *   charge, so no customer is told "confirmed" without tickets and the money is never forgotten.
+     */
+    private async resolveUnrecordedCharge(
+        reserved: ReservedPurchase,
+        reference: string | null,
+        context: LogContext,
+        seller: PurchaseSeller,
+    ): Promise<PurchaseOutcome> {
+        const current = await this.loadRecord(reserved.id);
+        switch (current.status) {
+            case PurchaseStatus.Confirmed:
+                this.logger.log({ event: LogEvent.PurchaseConfirmed, ...context });
+                return outcomeOf(201, false, current, seller);
+            case PurchaseStatus.PendingPayment:
+                return outcomeOf(202, false, current, seller);
+            case PurchaseStatus.Expired:
+            case PurchaseStatus.PaymentFailed:
+                await this.purchases.markRefundRequired(this.dataSource.manager, reserved.id, reference);
+                return this.refundLateCharge(reserved, context);
+        }
+    }
+
+    /** The money was taken but the purchase cannot be confirmed: the evidence is kept (see `markRefundRequired`). */
+    private refundLateCharge(reserved: ReservedPurchase, context: LogContext): never {
+        this.logger.warn({ event: LogEvent.PurchaseRefundRequired, ...context, code: ErrorCode.PurchaseExpired });
+        throw new DomainError(ErrorCode.PurchaseExpired, 'The reservation expired before the payment was confirmed.', {
+            folio: reserved.folio,
+        });
     }
 
     private async decline(reserved: ReservedPurchase, context: LogContext): Promise<PurchaseOutcome> {

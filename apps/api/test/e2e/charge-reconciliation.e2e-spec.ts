@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Logger } from '@nestjs/common';
 import type { NestNodeApplication } from '@nestjs/platform-node';
-import type { DataSource } from 'typeorm';
+import { DataSource } from 'typeorm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MockPaymentGateway } from '../../src/payments/mock-payment.gateway.js';
 import { PAYMENT_GATEWAY } from '../../src/payments/payment-gateway.port.js';
@@ -219,6 +219,110 @@ describe('charge reconciliation', () => {
 
             expect(lookup.status).toBe(200);
             expect(bodyOf(lookup).status).toBe('PENDING_PAYMENT');
+        });
+    });
+
+    describe('when recording the charge finds the purchase no longer pending', () => {
+        /**
+         * The lost acknowledgement: Transaction B really commits (tickets issued, seats sold) and the request
+         * path then sees an error, as after a connection drop following COMMIT. The seam is the application's
+         * DataSource: its second transaction (A is the first) resolves normally, then rejects.
+         */
+        function loseAcknowledgementOfTransactionB(): void {
+            const appDataSource = app.get(DataSource);
+            const original = appDataSource.transaction.bind(appDataSource) as (...args: unknown[]) => Promise<unknown>;
+            let calls = 0;
+            vi.spyOn(appDataSource, 'transaction').mockImplementation((...args: unknown[]) => {
+                calls += 1;
+                const result = original(...args);
+                if (calls !== 2) {
+                    return result;
+                }
+                return result.then(() => {
+                    throw Object.assign(new Error('Connection terminated'), { name: 'QueryFailedError' });
+                });
+            });
+        }
+
+        /** Makes the guarded UPDATE of the charge record report "no row", after `change` altered the purchase. */
+        function recordFindsPurchaseChanged(change: string): void {
+            vi.spyOn(repository, 'recordSucceededCharge').mockImplementationOnce(async () => {
+                await dataSource.query(change);
+                return false;
+            });
+        }
+
+        it('answers 201 for a purchase confirmed by a transaction whose acknowledgement was lost', async () => {
+            loseAcknowledgementOfTransactionB();
+
+            const response = await postPurchase(app, purchaseBody(tripId));
+
+            expect(response.status).toBe(201);
+            expect(response.body).toMatchObject({ status: 'CONFIRMED', channel: 'WEB' });
+            expect(bodyOf(response).tickets).toHaveLength(1);
+            const [stored] = await storedPurchases();
+            expect(stored).toMatchObject({ status: 'CONFIRMED', payment_result: 'SUCCEEDED', refund_required: false });
+            expect(await countRows(dataSource, 'tickets')).toBe(1);
+            expect(await tierCounters(dataSource, tripId)).toEqual([
+                { code: 'GENERAL', reserved: 0, sold: 1 },
+                { code: 'PREFERRED', reserved: 0, sold: 0 },
+            ]);
+            expect(chargesMade()).toBe(1);
+        });
+
+        it('logs the confirmation and no refund for the lost acknowledgement', async () => {
+            const log = vi.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+            loseAcknowledgementOfTransactionB();
+
+            await postPurchase(app, purchaseBody(tripId));
+
+            const events = log.mock.calls.map((call) => (call[0] as Record<string, unknown>).event);
+            expect(events).toContain('purchase.confirmed');
+            const warned = vi
+                .mocked(Logger.prototype.warn)
+                .mock.calls.map((call) => (call[0] as { event: string }).event);
+            expect(warned).not.toContain('purchase.refund_required');
+        });
+
+        it('answers 202 when another writer already recorded the payment and the purchase is still pending', async () => {
+            failTicketIssuingOnce();
+            recordFindsPurchaseChanged(`UPDATE purchases SET payment_result = 'SUCCEEDED'`);
+
+            const response = await postPurchase(app, purchaseBody(tripId));
+
+            expect(response.status).toBe(202);
+            expect(response.body).toMatchObject({ status: 'PENDING_PAYMENT' });
+            const [stored] = await storedPurchases();
+            expect(stored.refund_required).toBe(false);
+            expect((await tierCounters(dataSource, tripId))[0]).toMatchObject({ reserved: 1, sold: 0 });
+        });
+
+        it('flags a refund and answers 409 when the reservation was expired meanwhile', async () => {
+            failTicketIssuingOnce();
+            recordFindsPurchaseChanged(
+                `WITH expired AS (UPDATE purchases SET status = 'EXPIRED' RETURNING id)
+                 UPDATE ticket_tiers SET reserved_count = 0`,
+            );
+
+            const response = await postPurchase(app, purchaseBody(tripId));
+
+            expect(response.status).toBe(409);
+            expect(bodyOf(response).code).toBe('PURCHASE_EXPIRED');
+            const [stored] = await storedPurchases();
+            expect(stored).toMatchObject({ status: 'EXPIRED', payment_result: 'SUCCEEDED', refund_required: true });
+        });
+
+        it('flags a refund for any other state a paid purchase cannot be in', async () => {
+            failTicketIssuingOnce();
+            recordFindsPurchaseChanged(
+                `WITH failed AS (UPDATE purchases SET status = 'PAYMENT_FAILED' RETURNING id)
+                 UPDATE ticket_tiers SET reserved_count = 0`,
+            );
+
+            const response = await postPurchase(app, purchaseBody(tripId));
+
+            expect(response.status).toBe(409);
+            expect((await storedPurchases())[0]).toMatchObject({ status: 'PAYMENT_FAILED', refund_required: true });
         });
     });
 
