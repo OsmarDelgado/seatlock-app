@@ -1,16 +1,15 @@
-import { useState } from 'react';
 import { Link, useLocation } from 'react-router';
 import { ApiError, lookupPurchase } from '../api/client';
 import type { Purchase } from '../api/types';
+import { CheckNow } from '../components/CheckNow';
 import { EmptyNotice } from '../components/EmptyNotice';
-import { ErrorNotice } from '../components/ErrorNotice';
 import { GuidanceNotice } from '../components/GuidanceNotice';
 import { Notice } from '../components/Notice';
 import { PageHeading } from '../components/PageHeading';
 import { PurchaseSummary } from '../components/PurchaseSummary';
 import { usePurchasePolling, type FinalPollOutcome } from '../hooks/use-purchase-polling';
 import { describeError } from '../lib/error-messages';
-import { MAX_POLL_CHECKS, settledOutcome } from '../purchases/poll-purchase';
+import { MAX_POLL_CHECKS } from '../purchases/poll-purchase';
 import { expiredReservationMessage, guidanceFor } from '../purchases/purchase-guidance';
 import { readResultState } from './purchase-result-state';
 
@@ -45,56 +44,14 @@ function SettledPurchase({ purchase, heading }: { purchase: Purchase; heading: s
     );
 }
 
-interface CheckNowProps {
+interface CheckLaterProps {
     folio: string;
     email: string;
     onSettled: (outcome: FinalPollOutcome) => void;
+    rateLimitedCopy?: string;
 }
 
-/** One more lookup on demand, after the automatic polling has stopped. */
-function CheckNow({ folio, email, onSettled }: CheckNowProps) {
-    const [busy, setBusy] = useState(false);
-    const [stillPending, setStillPending] = useState(false);
-    const [failure, setFailure] = useState<unknown>(undefined);
-
-    const check = async () => {
-        setBusy(true);
-        setStillPending(false);
-        setFailure(undefined);
-        try {
-            const outcome = settledOutcome(await lookupPurchase({ folio, email }));
-            if (outcome === undefined || outcome.kind === 'aborted') {
-                setStillPending(true);
-            } else {
-                onSettled(outcome);
-            }
-        } catch (error) {
-            setFailure(error);
-        } finally {
-            setBusy(false);
-        }
-    };
-
-    return (
-        <>
-            <button
-                type="button"
-                className="button"
-                disabled={busy}
-                aria-busy={busy}
-                onClick={() => {
-                    void check();
-                }}
-            >
-                {busy ? 'Checking…' : 'Check now'}
-            </button>
-            <div aria-live="polite">{stillPending && <p>Still confirming. Please check again in a moment.</p>}</div>
-            {failure !== undefined && <ErrorNotice error={failure} />}
-        </>
-    );
-}
-
-function CheckLater({ folio, email, onSettled, rateLimitedCopy }: CheckNowProps & { rateLimitedCopy?: string }) {
+function CheckLater({ folio, email, onSettled, rateLimitedCopy }: CheckLaterProps) {
     return (
         <>
             <PageHeading>Payment still pending</PageHeading>
@@ -104,7 +61,7 @@ function CheckLater({ folio, email, onSettled, rateLimitedCopy }: CheckNowProps 
                 <p>
                     Folio <strong className="folio">{folio}</strong>
                 </p>
-                <CheckNow folio={folio} email={email} onSettled={onSettled} />
+                <CheckNow check={() => lookupPurchase({ folio, email })} onSettled={onSettled} />
             </Notice>
             <Link to={`/lookup?folio=${encodeURIComponent(folio)}`} className="button button--secondary page-action">
                 Check this folio later

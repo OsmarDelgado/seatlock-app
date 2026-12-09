@@ -66,7 +66,7 @@ export interface IssuedTicket {
     tierCode: string;
 }
 
-/** The buyer as the web channel returns it: masked, never in clear text. */
+/** The buyer as the web channel returns it: masked, never in clear text. The POS channel returns it as stored. */
 export interface MaskedBuyer {
     name: string | null;
     email: string | null;
@@ -95,6 +95,17 @@ export interface CreatePurchaseBody {
     payment: { token: string };
 }
 
+/** A point-of-sale purchase: the buyer is shown as stored (`null` for an anonymous sale) and the cashier is named. */
+export interface PosPurchase extends Purchase {
+    channel: 'POS';
+    cashier: { id: string; name: string };
+}
+
+/** The POS body: the web body with an optional buyer, because a counter sale may be anonymous. */
+export interface CreatePosPurchaseBody extends Omit<CreatePurchaseBody, 'buyer'> {
+    buyer?: CreatePurchaseBody['buyer'];
+}
+
 export interface LookupPurchaseBody {
     folio: string;
     email: string;
@@ -106,6 +117,14 @@ export interface CreatePurchaseResult {
     purchase: Purchase;
     /** True when the API repeated an earlier answer for the same Idempotency-Key. */
     replayed: boolean;
+}
+
+/** What POST /pos/purchases answers when it succeeds; `location` is the path to read the sale back from. */
+export interface CreatePosPurchaseResult {
+    status: 201 | 202;
+    purchase: PosPurchase;
+    replayed: boolean;
+    location: string | undefined;
 }
 
 export interface FieldError {

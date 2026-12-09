@@ -17,6 +17,7 @@ export const LogEvent = {
     PurchaseReplayed: 'purchase.replayed',
     PurchaseFolioCollision: 'purchase.folio_collision',
     PurchaseLookup: 'purchase.lookup',
+    PosAuthFailed: 'pos.auth_failed',
     ReservationExpired: 'reservation.expired',
     ReservationExpiredBatch: 'reservation.expired_batch',
 } as const;

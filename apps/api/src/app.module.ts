@@ -3,6 +3,7 @@ import { ConfigModule, ConfigService } from '@nestjs/config';
 import { APP_GUARD } from '@nestjs/core';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { AuthModule } from './auth/auth.module.js';
 import { buildDataSourceOptions } from './config/database.config.js';
 import { type EnvironmentVariables, validateEnv } from './config/env.validation.js';
 import { HealthModule } from './health/health.module.js';
@@ -43,6 +44,7 @@ const GLOBAL_THROTTLE_LIMIT = 100;
                 };
             },
         }),
+        AuthModule,
         HealthModule,
         PaymentsModule,
         PurchasesModule,

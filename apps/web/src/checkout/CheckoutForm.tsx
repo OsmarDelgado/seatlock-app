@@ -2,29 +2,29 @@ import { useEffect, useRef, useState, type ReactNode, type SubmitEvent } from 'r
 import { useNavigate } from 'react-router';
 import { ApiError, createPurchase } from '../api/client';
 import type { TripDetail } from '../api/types';
-import { Badge } from '../components/Badge';
 import { ErrorNotice } from '../components/ErrorNotice';
 import { Field } from '../components/Field';
-import { Money } from '../components/Money';
 import { Notice } from '../components/Notice';
 import { describeError } from '../lib/error-messages';
 import { readText } from '../lib/form-data';
-import { seatAvailability } from '../lib/seat-availability';
+import { wait } from '../lib/wait';
 import {
     clampQuantities,
     errorMessages,
-    maxQuantityFor,
     orderLines,
     orderTotalCents,
     validateCheckout,
     type CheckoutErrors,
     type Quantities,
 } from './cart';
-import { MAX_BUYER_EMAIL_LENGTH, MAX_BUYER_NAME_LENGTH, MAX_TICKETS_PER_PURCHASE } from './checkout-limits';
+import { MAX_BUYER_EMAIL_LENGTH, MAX_BUYER_NAME_LENGTH } from './checkout-limits';
 import { keyForAttempt, toCreatePurchaseBody, type IdempotencyAttempt } from './idempotency-attempt';
-import { DEFAULT_PAYMENT_TOKEN, PAYMENT_OPTIONS } from './payment-options';
+import { OrderSummary } from './OrderSummary';
+import { PaymentFieldset } from './PaymentFieldset';
+import { DEFAULT_PAYMENT_TOKEN } from './payment-options';
 import { submitPurchase } from './purchase-attempt';
-import { QuantityStepper } from './QuantityStepper';
+import { SalesClosedNotice } from './SalesClosedNotice';
+import { TierPicker } from './TierPicker';
 
 interface CheckoutFormProps {
     trip: TripDetail;
@@ -36,18 +36,6 @@ interface CheckoutFormProps {
 
 const DECLINED = new ApiError({ status: 402, code: 'PAYMENT_DECLINED' });
 const NO_CAPACITY = new ApiError({ status: 409, code: 'INSUFFICIENT_CAPACITY' });
-
-function wait(milliseconds: number): Promise<void> {
-    return new Promise((resolve) => {
-        setTimeout(resolve, milliseconds);
-    });
-}
-
-function closedReason(trip: TripDetail): string {
-    return trip.status === 'CANCELLED'
-        ? 'This trip was cancelled, so tickets are not on sale.'
-        : 'Sales for this trip are closed. Tickets are not on sale any more.';
-}
 
 export function CheckoutForm({ trip, header, onAvailabilityStale }: CheckoutFormProps) {
     const navigate = useNavigate();
@@ -140,11 +128,7 @@ export function CheckoutForm({ trip, header, onAvailabilityStale }: CheckoutForm
             <div className="checkout__main">
                 {header}
 
-                {!trip.salesOpen && (
-                    <Notice tone="warning" role="status">
-                        <p>{closedReason(trip)}</p>
-                    </Notice>
-                )}
+                <SalesClosedNotice trip={trip} />
 
                 {hasErrors && (
                     <Notice tone="error" role="alert" focusable ref={alertRef}>
@@ -165,36 +149,14 @@ export function CheckoutForm({ trip, header, onAvailabilityStale }: CheckoutForm
                     </>
                 )}
 
-                <fieldset className="card" disabled={formDisabled}>
-                    <legend>Tickets</legend>
-                    <p className="muted checkout__note">Up to {MAX_TICKETS_PER_PURCHASE} tickets per purchase.</p>
-                    <ul className="tier-list">
-                        {trip.tiers.map((tier) => {
-                            const availability = seatAvailability(tier.available);
-                            return (
-                                <li key={tier.code} className={tier.available === 0 ? 'tier tier--sold-out' : 'tier'}>
-                                    <div>
-                                        <p className="tier__name">
-                                            {tier.name} <Badge tone={availability.tone}>{availability.label}</Badge>
-                                        </p>
-                                        <p className="muted">
-                                            <Money cents={tier.priceCents} currency={tier.currency} /> per ticket
-                                        </p>
-                                    </div>
-                                    <QuantityStepper
-                                        label={tier.name}
-                                        value={quantities[tier.code] ?? 0}
-                                        max={maxQuantityFor(tier, trip.tiers, quantities)}
-                                        disabled={formDisabled || tier.available === 0}
-                                        onChange={(value) => {
-                                            setPicked({ ...quantities, [tier.code]: value });
-                                        }}
-                                    />
-                                </li>
-                            );
-                        })}
-                    </ul>
-                </fieldset>
+                <TierPicker
+                    tiers={trip.tiers}
+                    quantities={quantities}
+                    disabled={formDisabled}
+                    onChange={(tierCode, value) => {
+                        setPicked({ ...quantities, [tierCode]: value });
+                    }}
+                />
 
                 <fieldset className="card" disabled={formDisabled}>
                     <legend>Your details</legend>
@@ -222,63 +184,18 @@ export function CheckoutForm({ trip, header, onAvailabilityStale }: CheckoutForm
                     </div>
                 </fieldset>
 
-                <fieldset className="card" disabled={formDisabled}>
-                    <legend>Test payment (sandbox)</legend>
-                    <p className="muted checkout__note">
-                        Sandbox mode: no real charge is made. Choose how the payment provider should respond.
-                    </p>
-                    <div className="option-list">
-                        {PAYMENT_OPTIONS.map((option) => (
-                            <label key={option.token} className="option">
-                                <input
-                                    type="radio"
-                                    name="payment"
-                                    value={option.token}
-                                    checked={paymentToken === option.token}
-                                    onChange={() => {
-                                        setPaymentToken(option.token);
-                                    }}
-                                />
-                                <span>
-                                    <span className="option__label">{option.label}</span>
-                                    <span className="option__description muted">{option.description}</span>
-                                </span>
-                            </label>
-                        ))}
-                    </div>
-                </fieldset>
+                <PaymentFieldset token={paymentToken} disabled={formDisabled} onChange={setPaymentToken} />
             </div>
 
-            <aside className="card summary" aria-labelledby="summary-heading">
-                <h2 id="summary-heading" className="summary__title">
-                    Order summary
-                </h2>
-                <div aria-live="polite">
-                    <div className="summary__lines">
-                        {lines.length === 0 ? (
-                            <p className="muted">No tickets selected yet.</p>
-                        ) : (
-                            <ul className="line-list">
-                                {lines.map((line) => (
-                                    <li key={line.tierCode}>
-                                        <span>
-                                            {line.tierName} × {line.quantity}
-                                        </span>
-                                        <Money cents={line.subtotalCents} currency={currency} />
-                                    </li>
-                                ))}
-                            </ul>
-                        )}
-                    </div>
-                    <p className="total">
-                        <span>Total</span>
-                        <Money cents={totalCents} currency={currency} />
-                    </p>
-                </div>
-                <button type="submit" className="button summary__pay" disabled={formDisabled} aria-busy={submitting}>
-                    {submitting ? 'Processing…' : 'Pay now'}
-                </button>
-            </aside>
+            <OrderSummary
+                lines={lines}
+                totalCents={totalCents}
+                currency={currency}
+                submitting={submitting}
+                disabled={formDisabled}
+                submitLabel="Pay now"
+                busyLabel="Processing…"
+            />
         </form>
     );
 }

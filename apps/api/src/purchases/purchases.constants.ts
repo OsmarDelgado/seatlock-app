@@ -1,6 +1,11 @@
 /** Idempotency scope of the self-service web channel (POS uses `pos:<cashierId>`). */
 export const WEB_IDEMPOTENCY_SCOPE = 'web';
+export const POS_IDEMPOTENCY_SCOPE_PREFIX = 'pos:';
 
+/** Where a POS purchase can be read back, including the global `/api` prefix (it goes into `Location`). */
+export const POS_PURCHASES_PATH = '/api/pos/purchases';
+
+export const LOCATION_HEADER = 'Location';
 export const IDEMPOTENCY_KEY_HEADER = 'Idempotency-Key';
 export const IDEMPOTENT_REPLAYED_HEADER = 'Idempotent-Replayed';
 export const RETRY_AFTER_HEADER = 'Retry-After';

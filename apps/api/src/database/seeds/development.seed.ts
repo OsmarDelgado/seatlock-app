@@ -1,6 +1,6 @@
-import { createHash } from 'node:crypto';
 import type { DataSource, EntityManager } from 'typeorm';
 import type { EnvironmentVariables } from '../../config/env.validation.js';
+import { hashPosKey } from '../../auth/cashier-key.js';
 import { SEED_CASHIER_ID, SEED_CASHIER_NAME, SEED_TRIPS, type SeedTrip } from './development-data.js';
 
 export interface SeedOptions {
@@ -55,7 +55,7 @@ async function insertTiers(manager: EntityManager, trip: SeedTrip): Promise<numb
 }
 
 async function insertCashier(manager: EntityManager, posApiKey: string): Promise<number> {
-    const apiKeyHash = createHash('sha256').update(posApiKey).digest('hex');
+    const apiKeyHash = hashPosKey(posApiKey);
     const rows: IdRow[] = await manager.query(
         `INSERT INTO cashiers (id, name, api_key_hash) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING RETURNING id`,
         [SEED_CASHIER_ID, SEED_CASHIER_NAME, apiKeyHash],

@@ -6,27 +6,37 @@ export const POLL_INTERVAL_MS = 5000;
 export const MAX_POLL_CHECKS = 6;
 
 /** How a polled purchase ended. `gave-up` means the payment is still unresolved after the last check. */
-export type PollOutcome =
-    | { kind: 'confirmed'; purchase: Purchase }
-    | { kind: 'failed'; purchase: Purchase }
-    | { kind: 'expired'; purchase: Purchase }
+export type PollOutcome<P extends Purchase = Purchase> =
+    | { kind: 'confirmed'; purchase: P }
+    | { kind: 'failed'; purchase: P }
+    | { kind: 'expired'; purchase: P }
     | { kind: 'gave-up' }
     | { kind: 'rate-limited'; retryAfterSeconds: number | undefined }
     | { kind: 'aborted' };
 
-interface PollArgs {
-    folio: string;
-    email: string;
-    lookup: (body: LookupPurchaseBody, signal?: AbortSignal) => Promise<Purchase>;
+interface PollUntilSettledArgs<P extends Purchase> {
+    /** Reads the purchase once; the channel decides how (web lookup, POS read). */
+    fetchPurchase: (signal?: AbortSignal) => Promise<P>;
     /** Resolves after the given milliseconds. Injected so tests never wait for real. */
     wait: (milliseconds: number, signal?: AbortSignal) => Promise<void>;
     signal?: AbortSignal;
     /** Called with the 1-based number of the check that is about to run (after its wait). */
     onProgress?: (check: number) => void;
+    /** Errors that make polling pointless (a rejected cashier key): they are rethrown instead of skipping the tick. */
+    isFatal?: (error: unknown) => boolean;
+}
+
+interface PollArgs {
+    folio: string;
+    email: string;
+    lookup: (body: LookupPurchaseBody, signal?: AbortSignal) => Promise<Purchase>;
+    wait: PollUntilSettledArgs<Purchase>['wait'];
+    signal?: AbortSignal;
+    onProgress?: (check: number) => void;
 }
 
 /** The outcome of a purchase that left PENDING_PAYMENT, or undefined while it is still pending. */
-export function settledOutcome(purchase: Purchase): PollOutcome | undefined {
+export function settledOutcome<P extends Purchase>(purchase: P): PollOutcome<P> | undefined {
     switch (purchase.status) {
         case 'CONFIRMED':
             return { kind: 'confirmed', purchase };
@@ -43,15 +53,22 @@ function isAbortError(error: unknown): boolean {
     return error instanceof DOMException && error.name === 'AbortError';
 }
 
-type Check = { kind: 'pending' } | { kind: 'error' } | PollOutcome;
+type Check<P extends Purchase> = { kind: 'pending' } | { kind: 'error' } | PollOutcome<P>;
 
-async function checkOnce({ folio, email, lookup, signal }: PollArgs): Promise<Check> {
+async function checkOnce<P extends Purchase>({
+    fetchPurchase,
+    signal,
+    isFatal,
+}: PollUntilSettledArgs<P>): Promise<Check<P>> {
     try {
-        const purchase = await lookup({ folio, email }, signal);
+        const purchase = await fetchPurchase(signal);
         return settledOutcome(purchase) ?? { kind: 'pending' };
     } catch (error) {
         if (signal?.aborted === true || isAbortError(error)) {
             return { kind: 'aborted' };
+        }
+        if (isFatal?.(error) === true) {
+            throw error;
         }
         if (error instanceof ApiError && error.status === 429) {
             return { kind: 'rate-limited', retryAfterSeconds: error.retryAfterSeconds };
@@ -62,10 +79,10 @@ async function checkOnce({ folio, email, lookup, signal }: PollArgs): Promise<Ch
 }
 
 /**
- * Polls `POST /purchases/lookup` until the purchase leaves PENDING_PAYMENT. The first check runs after one
- * interval; at most MAX_POLL_CHECKS requests are sent. Aborting stops it before the next request.
+ * Reads a purchase until it leaves PENDING_PAYMENT. The first check runs after one interval; at most
+ * MAX_POLL_CHECKS reads are made. Aborting stops it before the next read.
  */
-export async function pollPurchase(args: PollArgs): Promise<PollOutcome> {
+export async function pollUntilSettled<P extends Purchase>(args: PollUntilSettledArgs<P>): Promise<PollOutcome<P>> {
     for (let check = 1; check <= MAX_POLL_CHECKS; check += 1) {
         args.onProgress?.(check);
         await args.wait(POLL_INTERVAL_MS, args.signal);
@@ -78,4 +95,9 @@ export async function pollPurchase(args: PollArgs): Promise<PollOutcome> {
         }
     }
     return { kind: 'gave-up' };
+}
+
+/** Polls `POST /purchases/lookup` (the web channel) with the shared policy. */
+export function pollPurchase({ folio, email, lookup, ...rest }: PollArgs): Promise<PollOutcome> {
+    return pollUntilSettled({ ...rest, fetchPurchase: (signal) => lookup({ folio, email }, signal) });
 }

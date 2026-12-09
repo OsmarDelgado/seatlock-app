@@ -4,7 +4,7 @@ import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { CREATE_PURCHASE_THROTTLE, LOOKUP_PURCHASE_THROTTLE } from '../../src/purchases/purchases.constants.js';
 import { createTestApp } from '../helpers/create-test-app.js';
-import { postLookup, postPurchase } from '../helpers/purchases.js';
+import { postLookup, postPosPurchase, postPurchase } from '../helpers/purchases.js';
 
 const PROBLEM_JSON = /^application\/problem\+json/;
 const LOOKUP_BODY = { folio: 'SLK-AAAA-BBBB-CCCC', email: 'osmar@gmail.com' };
@@ -61,5 +61,18 @@ describe('request throttling', () => {
         expect(limited.headers['content-type']).toMatch(PROBLEM_JSON);
         expect(limited.body).toMatchObject({ status: 429, code: 'RATE_LIMITED' });
         expect((limited.body as { requestId?: string }).requestId).toEqual(expect.any(String));
+    });
+
+    it('answers 429 RATE_LIMITED to the 21st POS purchase request in a minute, before authenticating', async () => {
+        // Without a key the guard answers 401, but the throttler counts the attempt first.
+        for (let attempt = 1; attempt <= CREATE_PURCHASE_THROTTLE.limit; attempt += 1) {
+            const allowed = await postPosPurchase(app, null, {}, null);
+            expect(allowed.status, `POS purchase ${attempt}`).toBe(401);
+        }
+
+        const limited = await postPosPurchase(app, null, {}, null);
+
+        expect(limited.status).toBe(429);
+        expect(limited.body).toMatchObject({ status: 429, code: 'RATE_LIMITED' });
     });
 });

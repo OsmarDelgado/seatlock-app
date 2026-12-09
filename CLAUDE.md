@@ -134,8 +134,8 @@ One purchase = **one trip**, with one or more ticket tiers.
 | `GET /trips/:id/availability` | — | `{ tripId, salesOpen, tiers:[{ code, available }] }` | 200, 400, 404 |
 | `POST /purchases` | header `Idempotency-Key` (UUID, required); body `{ tripId, items:[{ tierCode, quantity }], buyer:{ name, email }, payment:{ token } }` | purchase representation (no `Location`, see below) | 201, 202, 400, 402, 404, 409, 422, 429 |
 | `POST /purchases/lookup` | body `{ folio, email }` | purchase with masked buyer | 200, 400, 404 (generic), 429 |
-| `POST /pos/purchases` | same as web + header `X-POS-Key`; `buyer` optional | same + `channel:"POS"`, `cashier:{ id, name }` + `Location: /api/pos/purchases/{folio}` | same + 401, 403 |
-| `GET /pos/purchases/:folio` | header `X-POS-Key` | purchase (unmasked) | 200, 401, 403, 404 |
+| `POST /pos/purchases` | same as web + header `X-POS-Key`; `buyer` optional | same + `channel:"POS"`, `cashier:{ id, name }` + `Location: /api/pos/purchases/{folio}` on 201 and 202, also on idempotent replays | same + 401, 403 |
+| `GET /pos/purchases/:folio` | header `X-POS-Key` | purchase (unmasked), only if sold by the authenticated cashier; any other folio (web, another cashier, unknown) is the same 404 | 200, 400, 401, 403, 404 |
 
 The public lookup is `POST /purchases/lookup` and not `GET ?email=` on purpose: an email in the query
 string ends up in nginx and proxy logs.
@@ -237,7 +237,7 @@ Variables (validated at startup, with defaults in `.env.example`):
   Ticket code: 16 Crockford Base32 characters. Never sequential.
 - Web lookup: the normalized email must match; unknown folio or wrong email → **the same 404**.
   Response with masked buyer (`Os*** M.`, `o***@gmail.com`).
-- POS sales may be anonymous; they are only retrievable through the authenticated `GET /pos/purchases/:folio`.
+- POS sales may be anonymous; they are only retrievable, by the cashier who made them, through the authenticated `GET /pos/purchases/:folio`.
 
 ## 8. Architecture rules
 
