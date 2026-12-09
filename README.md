@@ -40,7 +40,7 @@ Three guarantees drive the design:
 Prerequisite: Docker with the Compose plugin. Nothing else is needed.
 
 ```bash
-git clone <repository-url> seatlock && cd seatlock
+git clone https://github.com/OsmarDelgado/seatlock-app.git seatlock && cd seatlock
 docker compose up --build
 ```
 

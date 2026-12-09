@@ -53,7 +53,7 @@ converted with an explicit `@Type(() => Number)` and booleans accept only `true`
 
 ## ADR-004: Health endpoint answers 503 through `ServiceUnavailableException`
 
-**Status.** Superseded by ADR-009 (Phase 2): the 503 is now a `SERVICE_UNAVAILABLE` problem.
+**Status.** Superseded by ADR-009: the 503 is now a `SERVICE_UNAVAILABLE` problem.
 
 **Context.** Services throw `DomainError`, translated by the global filter, which arrives in a later phase. The
 health check is an infrastructure probe, not a business rule.
@@ -154,7 +154,7 @@ RFC 9457 `type`.
   message. Validation errors add an `errors` extension `[{ field, messages }]` with dotted paths and
   class-validator's default messages, which never contain the rejected value.
 - Reserved members (`type`, `title`, `status`, `code`, `detail`, `requestId`) always win over extensions. Section 5
-  lists a `status` extension for `PAYMENT_DECLINED`, which collides with the RFC `status` member: Phase 3 names
+  lists a `status` extension for `PAYMENT_DECLINED`, which collides with the RFC `status` member: the purchase flow names
   it `purchaseStatus` (ADR-014).
 - 500s are logged with event `http.internal_error`, the `requestId`, the error class name and, for Postgres, the
   SQLSTATE and constraint name. Messages and stacks are not logged because they can hold SQL or input values.
@@ -198,11 +198,11 @@ or where the sales window is computed.
 - Tiers are ordered by `price_cents ASC, code ASC`: the cheapest option first, stable for equal prices.
 - `salesOpen` is `trips/sales-window.ts`, a pure function of `departureAt`, `status`, `now` and the cutoff: open only
   while `SCHEDULED` and `now < departureAt - SALES_CUTOFF_MINUTES`, so exactly at the cutoff it is closed. The
-  service passes `new Date()`; Phase 3 re-checks the rule in SQL inside the purchase transaction.
+  service passes `new Date()`; the purchase flow re-checks the rule in SQL inside its transaction.
 - `:id` is validated as UUID v4 through a params DTO, so a malformed id is a 400 `VALIDATION_ERROR` and an unknown
   one a 404 `TRIP_NOT_FOUND`. The fixed seed ids were checked and already are valid v4 (a unit test guards it).
 
-**Consequences.** The availability shown is informational: the conditional `UPDATE` in Phase 3 is the real check.
+**Consequences.** The availability shown is informational: the conditional `UPDATE` of the purchase flow is the real check.
 
 ## ADR-012: Repositories use typed raw SQL
 
@@ -289,11 +289,11 @@ timeouts and the old `status` extension are handled.
 
 **Consequences.** A trip whose tiers use different currencies fails the purchase with a 500; the schema allows it but
 the seed and the API never create one. A web purchase that expires while its charge is in flight answers 409 and keeps
-`refund_required` for a later reconciliation (Phase 3, expiry job).
+`refund_required` for a later reconciliation (expiry job).
 
 ## ADR-015: Purchase lookup and reservation expiry
 
-**Context.** Phase 3 adds the public lookup by folio and the expiry of stale reservations (CLAUDE.md sections 5 and
+**Context.** The purchase flow adds the public lookup by folio and the expiry of stale reservations (CLAUDE.md sections 5 and
 6). Both leave details open: what the lookup may reveal, how overlapping expiry runs stay safe, and what a request
 sees when its reservation expires while the charge is in flight.
 
@@ -308,7 +308,7 @@ sees when its reservation expires while the charge is in flight.
   with 200 and the buyer masked; `tickets` appear only when CONFIRMED. The log event `purchase.lookup` carries the
   folio of a hit and never the email.
 - **`expireStale(now)` placement.** It lives in `ReservationExpiryService` (exported from `PurchasesModule`) and takes
-  the clock as an argument, so tests drive it directly and the Phase 8 cron job only calls it. No scheduler is
+  the clock as an argument, so tests drive it directly and the scheduled job only calls it. No scheduler is
   registered yet.
 - **Batch semantics.** One transaction locks up to 100 stale PENDING_PAYMENT purchases (`ORDER BY expires_at ... FOR
 UPDATE SKIP LOCKED`), marks them EXPIRED and releases their seats. Overlapping runs skip each other's rows, so no
@@ -323,11 +323,11 @@ UPDATE SKIP LOCKED`), marks them EXPIRED and releases their seats. Overlapping r
   answers 402 with `purchaseStatus: 'EXPIRED'`. In both cases the seats were released once, by the expiry.
 
 **Consequences.** A SUCCEEDED charge after the expiry needs a manual or batch refund; nothing refunds it yet (README
-risks, Phase 8). The 100-purchase batch means a very large backlog takes several runs of the minute-level job.
+risks). The 100-purchase batch means a very large backlog takes several runs of the minute-level job.
 
 ## ADR-016: Web frontend decisions
 
-**Context.** Phase 5 adds a React client (no UI library) on top of an API whose payment gateway is simulated and
+**Context.** The web client is a React app (no UI library) on top of an API whose payment gateway is simulated and
 whose web channel has no resource addressable by folio alone. Several behaviours had to be chosen on the client.
 
 **Decision.**
@@ -360,7 +360,7 @@ whose web channel has no resource addressable by folio alone. Several behaviours
 
 ## ADR-017: Web redesign
 
-**Context.** After phase 5 the web app was restyled from a design reference (a light, calm system with cobalt
+**Context.** After the first version the web app was restyled from a design reference (a light, calm system with cobalt
 primary, 8px spacing and 1px borders). The redesign is presentation only and is not one of the phases in
 CLAUDE.md §14, so it is recorded here instead of in the phase list. Routes, data flow, polling, checkout state and
 idempotency are unchanged.
