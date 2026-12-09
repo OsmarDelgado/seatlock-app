@@ -237,6 +237,16 @@ describe('POST /api/purchases idempotency', () => {
                 expect(second.body).toMatchObject({ code: 'IDEMPOTENCY_KEY_IN_USE' });
                 expect(controlled.charges).toBe(1);
 
+                // A different request under the same key is a reuse (422) even while the first is in flight.
+                const different = await postPurchase(
+                    blocking,
+                    purchaseBody(tripId, { items: [{ tierCode: 'GENERAL', quantity: 2 }] }),
+                    key,
+                );
+                expect(different.status).toBe(422);
+                expect(different.body).toMatchObject({ code: 'IDEMPOTENCY_KEY_REUSED' });
+                expect(controlled.charges).toBe(1);
+
                 controlled.open();
                 expect((await first).status).toBe(201);
                 expect(controlled.charges).toBe(1);

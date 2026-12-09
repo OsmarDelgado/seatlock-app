@@ -213,19 +213,18 @@ export class PurchasesService {
      */
     private async resolveExisting(command: CreatePurchaseCommand, requestHash: string): Promise<PurchaseOutcome> {
         const existing = await this.purchases.findByIdempotencyKey(WEB_IDEMPOTENCY_SCOPE, command.idempotencyKey);
-        if (existing === null || isStillCharging(existing)) {
-            throw new DomainError(
-                ErrorCode.IdempotencyKeyInUse,
-                'A request with this Idempotency-Key is still being processed.',
-                {},
-                { [RETRY_AFTER_HEADER]: IN_USE_RETRY_AFTER_SECONDS },
-            );
+        // The conflicting row can vanish between the INSERT and this read (the first request rolled back).
+        if (existing === null) {
+            throw keyInUse();
         }
         if (existing.requestHash !== requestHash) {
             throw new DomainError(
                 ErrorCode.IdempotencyKeyReused,
                 'This Idempotency-Key was already used with a different request.',
             );
+        }
+        if (isStillCharging(existing)) {
+            throw keyInUse();
         }
         this.logger.log({
             event: LogEvent.PurchaseReplayed,
@@ -385,6 +384,15 @@ export class PurchasesService {
         }
         return record;
     }
+}
+
+function keyInUse(): DomainError {
+    return new DomainError(
+        ErrorCode.IdempotencyKeyInUse,
+        'A request with this Idempotency-Key is still being processed.',
+        {},
+        { [RETRY_AFTER_HEADER]: IN_USE_RETRY_AFTER_SECONDS },
+    );
 }
 
 /** Another request owns the key and has not recorded a payment result yet (it is still between A and B). */
