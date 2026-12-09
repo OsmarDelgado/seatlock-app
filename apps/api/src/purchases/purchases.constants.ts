@@ -30,3 +30,8 @@ export const FieldMaxLength = {
 
 /** Stale purchases expired per run; a backlog is cleared by the next runs (CLAUDE.md section 6). */
 export const EXPIRY_BATCH_SIZE = 100;
+
+/** How often the expiry job looks for stale reservations (CLAUDE.md section 6). */
+export const EXPIRY_JOB_INTERVAL_MS = 60_000;
+/** Runs of one tick while batches come back full; a longer backlog continues on the next tick (ADR-020). */
+export const EXPIRY_JOB_MAX_RUNS_PER_TICK = 10;

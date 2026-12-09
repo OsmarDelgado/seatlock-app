@@ -20,6 +20,7 @@ export const LogEvent = {
     PosAuthFailed: 'pos.auth_failed',
     ReservationExpired: 'reservation.expired',
     ReservationExpiredBatch: 'reservation.expired_batch',
+    ReservationExpiryFailed: 'reservation.expiry_failed',
 } as const;
 
 export type LogEvent = (typeof LogEvent)[keyof typeof LogEvent];
