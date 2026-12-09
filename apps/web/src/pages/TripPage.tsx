@@ -1,6 +1,9 @@
 import { Link, useParams } from 'react-router';
 import { ApiError, getTrip } from '../api/client';
+import type { TripDetail } from '../api/types';
 import { CheckoutForm } from '../checkout/CheckoutForm';
+import { Badge, type BadgeTone } from '../components/Badge';
+import { ArrowLeftIcon, BusIcon } from '../components/icons';
 import { EmptyNotice } from '../components/EmptyNotice';
 import { ErrorNotice } from '../components/ErrorNotice';
 import { LoadingNotice } from '../components/LoadingNotice';
@@ -11,6 +14,27 @@ import { formatDeparture } from '../lib/format';
 /** 404 for a trip that does not exist, 400 for an id that is not even a UUID: both read as "not found". */
 function isMissingTrip(error: unknown): boolean {
     return error instanceof ApiError && (error.status === 404 || error.status === 400);
+}
+
+function saleBadge(trip: TripDetail): { tone: BadgeTone; label: string } {
+    if (trip.status === 'CANCELLED') {
+        return { tone: 'danger', label: 'Cancelled' };
+    }
+    return trip.salesOpen ? { tone: 'success', label: 'On sale' } : { tone: 'warning', label: 'Sales closed' };
+}
+
+function TripHeader({ trip }: { trip: TripDetail }) {
+    const sale = saleBadge(trip);
+    return (
+        <section className="card trip-header">
+            <div className="trip-header__status">
+                <BusIcon />
+                <Badge tone={sale.tone}>{sale.label}</Badge>
+            </div>
+            <PageHeading>{`${trip.origin} to ${trip.destination}`}</PageHeading>
+            <p className="muted">{formatDeparture(trip.departureAt)}</p>
+        </section>
+    );
 }
 
 export function TripPage() {
@@ -44,15 +68,11 @@ export function TripPage() {
     const trip = state.data;
     return (
         <>
-            <PageHeading>{`${trip.origin} to ${trip.destination}`}</PageHeading>
-            <p className="trip-meta">
-                Departs {formatDeparture(trip.departureAt)}
-                {trip.status === 'CANCELLED' && <span className="badge badge--muted">Cancelled</span>}
-            </p>
-            <CheckoutForm key={trip.id} trip={trip} onAvailabilityStale={reload} />
-            <p>
-                <Link to="/">Back to search</Link>
-            </p>
+            <Link to="/" className="back-link">
+                <ArrowLeftIcon />
+                Back to search
+            </Link>
+            <CheckoutForm key={trip.id} trip={trip} header={<TripHeader trip={trip} />} onAvailabilityStale={reload} />
         </>
     );
 }

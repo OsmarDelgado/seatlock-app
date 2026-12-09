@@ -11,7 +11,7 @@ export function QuantityStepper({ label, value, max, disabled = false, onChange 
         <div className="stepper" role="group" aria-label={`Tickets: ${label}`}>
             <button
                 type="button"
-                className="button button--secondary stepper__button"
+                className="stepper__button"
                 aria-label={`Remove one ${label} ticket`}
                 disabled={disabled || value <= 0}
                 onClick={() => {
@@ -25,7 +25,7 @@ export function QuantityStepper({ label, value, max, disabled = false, onChange 
             </output>
             <button
                 type="button"
-                className="button button--secondary stepper__button"
+                className="stepper__button"
                 aria-label={`Add one ${label} ticket`}
                 disabled={disabled || value >= max}
                 onClick={() => {

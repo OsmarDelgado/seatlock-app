@@ -313,3 +313,97 @@ input[aria-invalid='true'] {
     font: var(--text-title-lg);
     border-top: 1px solid var(--color-border);
 }
+
+/* Quantity stepper: bordered square buttons around the number */
+.stepper {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+}
+
+.stepper__button {
+    width: var(--touch-target);
+    height: var(--touch-target);
+    padding: 0;
+    font: var(--text-headline-md);
+    color: var(--color-on-surface);
+    background: var(--color-surface);
+    border: 1px solid var(--color-border-strong);
+    border-radius: var(--radius);
+    cursor: pointer;
+}
+
+.stepper__button:hover:not(:disabled) {
+    background: var(--color-surface-muted);
+}
+
+.stepper__button:disabled {
+    color: var(--color-on-surface-muted);
+    background: var(--color-surface-muted);
+    border-color: var(--color-border);
+    cursor: not-allowed;
+}
+
+.stepper__value {
+    min-width: 24px;
+    text-align: center;
+    font: var(--text-title-md);
+    font-variant-numeric: tabular-nums;
+}
+
+/* Radio option cards: the native radio stays, the whole card is the target */
+.option-list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+}
+
+.option {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    padding: var(--space-2);
+    background: var(--color-surface);
+    border: 1px solid var(--color-border-strong);
+    border-radius: var(--radius);
+    cursor: pointer;
+}
+
+.option:has(input:checked) {
+    background: var(--color-primary-container);
+    border-color: var(--color-primary);
+}
+
+.option:has(input:focus-visible) {
+    outline: var(--focus-ring);
+    outline-offset: 2px;
+}
+
+.option input {
+    flex: none;
+    width: 20px;
+    height: 20px;
+    margin: 2px 0 0;
+    accent-color: var(--color-primary);
+}
+
+.option__label,
+.option__description {
+    display: block;
+}
+
+.option__label {
+    font: var(--text-title-md);
+}
+
+.option__description {
+    font: var(--text-body-sm);
+}
+
+.option:has(input:checked) .option__description {
+    color: var(--color-on-primary-container);
+}
+
+.option:has(input:disabled) {
+    cursor: not-allowed;
+}
