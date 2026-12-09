@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { DataSource, type EntityManager, QueryFailedError } from 'typeorm';
 import { DatabaseConstraint, PostgresErrorCode } from '../common/database-constraints.js';
 import { updateReturning } from './update-returning.js';
-import type { PaymentResult, PurchaseStatus, SalesChannel } from './entities/purchase.entity.js';
+import { type PaymentResult, type PurchaseStatus, SalesChannel } from './entities/purchase.entity.js';
 
 const INSERT_SAVEPOINT = 'purchase_insert';
 
@@ -146,11 +146,11 @@ const SELECT_PURCHASE = `
     LEFT JOIN cashiers c ON c.id = p.cashier_id
 `;
 
-/** The only three ways to look a purchase up; the fragments are constants, the values are bound parameters. */
+/** The ways to look a purchase up; the fragments are constants, the values are bound parameters. */
 const WHERE_ID = `WHERE p.id = $1`;
 const WHERE_IDEMPOTENCY = `WHERE p.idempotency_scope = $1 AND p.idempotency_key = $2`;
-const WHERE_POS_FOLIO_AND_CASHIER = `WHERE p.folio = $1 AND p.channel = 'POS' AND p.cashier_id = $2`;
-const WHERE_WEB_FOLIO_AND_EMAIL = `WHERE p.folio = $1 AND p.buyer_email = $2 AND p.channel = 'WEB'`;
+const WHERE_POS_FOLIO_AND_CASHIER = `WHERE p.folio = $1 AND p.channel = '${SalesChannel.Pos}' AND p.cashier_id = $2`;
+const WHERE_WEB_FOLIO_AND_EMAIL = `WHERE p.folio = $1 AND p.buyer_email = $2 AND p.channel = '${SalesChannel.Web}'`;
 
 function isFolioCollision(error: unknown): boolean {
     if (!(error instanceof QueryFailedError)) {
