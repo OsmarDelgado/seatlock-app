@@ -113,6 +113,8 @@ Run the API and the web client on your host, with only PostgreSQL in Docker.
 | pnpm        | 12.26.0 (`packageManager` in `package.json`) |
 | Docker      | for PostgreSQL only                          |
 
+Node 26 does not ship corepack, so install the pinned pnpm once with `npm install -g pnpm@12.26.0`.
+
 ```bash
 pnpm install
 cp .env.example .env          # local settings; .env is git-ignored
@@ -143,7 +145,12 @@ production-mode Docker stack it returns 404.
 ## Try the API with curl
 
 The commands below run against the Docker stack (`http://localhost:3000/api`). The trip id is a fixed seed id:
-Guadalajara to Monterrey, 40 `GENERAL` seats at 890.00 MXN. Responses are trimmed.
+Guadalajara to Monterrey, 40 `GENERAL` seats at 890.00 MXN. Responses are trimmed, and the sample dates, folios and
+ticket codes below differ in your run: departures are relative to the moment the seed ran, and folios and codes are
+random. The commands use `uuidgen`; where it is missing, replace it with
+`python3 -c 'import uuid; print(uuid.uuid4())'` or `cat /proc/sys/kernel/random/uuid`.
+
+The purchase endpoints allow 20 requests per minute per IP (rejected requests count too), so pace a long session.
 
 ```bash
 API=http://localhost:3000/api
@@ -769,8 +776,8 @@ capacity of 10 (exactly 10 succeed, 10 get 409, no overselling), multi-tier purc
 deadlocks, same-key races that produce a single charge, folio collisions, each payment branch, expiry, lookup and
 throttling. Every suite ends by asserting the [inventory invariant](#inventory-invariant).
 
-Observed locally: `pnpm test` takes about 3 seconds; `pnpm test:e2e` takes about 23 seconds with PostgreSQL
-running (`pnpm db:up` first).
+Observed locally: `pnpm test` takes a few seconds (about 430 tests); `pnpm test:e2e` takes 25 to 40 seconds with
+PostgreSQL running (`pnpm db:up` first), depending on the machine.
 
 CI (`.github/workflows/ci.yml`) runs on every pull request and on pushes to `main`. Jobs: `commitlint` (pull
 requests only), `format`, `lint`, `typecheck`, `test` and `test-e2e` (against a `postgres:17-alpine` service).
