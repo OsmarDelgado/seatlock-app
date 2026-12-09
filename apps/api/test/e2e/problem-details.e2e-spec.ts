@@ -41,6 +41,11 @@ class ErrorProbeController {
         });
     }
 
+    @Get('domain-headers')
+    domainHeaders(): never {
+        throw new DomainError(ErrorCode.IdempotencyKeyInUse, 'In use.', {}, { 'Retry-After': '1' });
+    }
+
     @Get('crash')
     crash(): never {
         throw new Error(SECRET);
@@ -100,6 +105,14 @@ describe('problem+json error contract', () => {
             requestId: response.headers['x-request-id'],
             folio: 'SLK-AAAA-BBBB-CCCC',
         });
+    });
+
+    it('sends the headers a DomainError carries', async () => {
+        const response = await request(app.getHttpServer()).get('/api/test-errors/domain-headers');
+
+        expect(response.status).toBe(409);
+        expect(response.headers['content-type']).toMatch(PROBLEM_JSON);
+        expect(response.headers['retry-after']).toBe('1');
     });
 
     describe('X-Request-Id', () => {

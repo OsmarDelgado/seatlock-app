@@ -6,6 +6,8 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { buildDataSourceOptions } from './config/database.config.js';
 import { type EnvironmentVariables, validateEnv } from './config/env.validation.js';
 import { HealthModule } from './health/health.module.js';
+import { PaymentsModule } from './payments/payments.module.js';
+import { PurchasesModule } from './purchases/purchases.module.js';
 import { TripsModule } from './trips/trips.module.js';
 
 const GLOBAL_THROTTLE_TTL_MS = 60_000;
@@ -42,6 +44,8 @@ const GLOBAL_THROTTLE_LIMIT = 100;
             },
         }),
         HealthModule,
+        PaymentsModule,
+        PurchasesModule,
         TripsModule,
     ],
     providers: [{ provide: APP_GUARD, useClass: ThrottlerGuard }],

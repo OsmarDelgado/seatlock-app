@@ -154,8 +154,8 @@ RFC 9457 `type`.
   message. Validation errors add an `errors` extension `[{ field, messages }]` with dotted paths and
   class-validator's default messages, which never contain the rejected value.
 - Reserved members (`type`, `title`, `status`, `code`, `detail`, `requestId`) always win over extensions. Section 5
-  lists a `status` extension for `PAYMENT_DECLINED`, which collides with the RFC `status` member: Phase 3 must name
-  it differently (e.g. `purchaseStatus`).
+  lists a `status` extension for `PAYMENT_DECLINED`, which collides with the RFC `status` member: Phase 3 names
+  it `purchaseStatus` (ADR-014).
 - 500s are logged with event `http.internal_error`, the `requestId`, the error class name and, for Postgres, the
   SQLSTATE and constraint name. Messages and stacks are not logged because they can hold SQL or input values.
 - `X-Request-Id` is honored when it matches `^[A-Za-z0-9._-]{1,64}$`, otherwise replaced by `randomUUID()`. The id is
@@ -224,3 +224,103 @@ untyped rows.
 
 **Consequences.** No query-builder abstraction to learn; the SQL in the code is the SQL that runs. Column renames are
 not caught by the compiler, so the E2E tests are the safety net for every query.
+
+## ADR-013: Payment port, purchase codes and request hash
+
+**Context.** CLAUDE.md section 6 defines the simulated gateway, the folio retry on collision and the canonical
+request hash, but not where the payment timeout lives, how tests force a repeated folio, or the exact canonical form.
+
+**Decision.**
+
+- `PaymentGateway` is a port injected through `PAYMENT_GATEWAY`; `PaymentsModule` binds it to `MockPaymentGateway`.
+  The mock answers `tok_timeout` with `UNKNOWN` immediately instead of sleeping. `PAYMENT_TIMEOUT_MS` is enforced by
+  the purchase service around any gateway, so the rule also holds for a real provider and tests stay fast.
+- The mock replays the first outcome for a repeated `idempotencyKey` and its `chargeCount` counts only real charges,
+  which is what the "a single charge" E2E asserts.
+- Folios and ticket codes come from `CodeGenerator` in `common/crypto/code-generator.ts`, an injectable provider
+  backed by `crypto.randomInt` over the Crockford Base32 alphabet. Tests override the provider to force a repeated
+  folio and exercise the savepoint retry.
+- `request_hash` is SHA-256 hex of `JSON.stringify` over an object built with a fixed key order
+  (`scope, tripId, items, buyer, paymentToken`): items sorted by `tierCode` in code-point order (locale independent),
+  email trimmed and lowercased, name trimmed, absent buyer as `null`.
+- `PricingService` rejects non-integer, negative or zero-quantity lines with a `RangeError`: inputs were already
+  validated, so a bad line is a programming error and surfaces as a 500.
+
+**Consequences.** Swapping the mock for a real provider touches only `PaymentsModule`. Changing the canonical form
+changes every hash, so it would break replays of in-flight keys and must be treated as a migration.
+
+## ADR-014: Web purchase flow decisions
+
+**Context.** CLAUDE.md section 6 fixes the transactions, but a few choices around them were open: the clock of the
+sales cutoff, how a handler answers 201 or 202 and sets headers on errors, what the web channel may reveal, and how
+timeouts and the old `status` extension are handled.
+
+**Decision.**
+
+- **One clock.** The trip is read with the database `now()`, and `isSalesOpen` is evaluated against it, the same clock
+  that stamps `expires_at`. The service clock is never used inside the purchase transaction, so the cutoff and the
+  reservation expiry cannot disagree when the API and database clocks drift.
+- **Trip before INSERT.** The trip is looked up (404) before the purchase INSERT because its foreign key would
+  otherwise fail with a 500. The sales-window check runs after the INSERT, so replaying a key whose trip has since
+  closed still returns the original purchase instead of `TRIP_NOT_ON_SALE`.
+- **Safe placeholder, then resolution.** The first commit rejected a repeated key with `IDEMPOTENCY_KEY_IN_USE` so
+  that nothing could ever charge twice; the next one replaced it with the resolution of section 6 (hash check first,
+  in-use, replay). No state existed in between where a repeated key reached the gateway.
+- **Status through a web `Response`.** Nest sets the status from `@HttpCode` after interceptors run, so neither an
+  interceptor nor the handler return value can pick 201 or 202 per result. The controller returns a web-standard
+  `Response` (status, `Idempotent-Replayed` and JSON body), which Nest sends as is on any adapter. No `@Res()` and
+  no adapter types are involved.
+- **Headers on errors.** `DomainError` takes an optional `headers` argument (`Retry-After`, `Idempotent-Replayed`);
+  the problem filter sets them through `HttpAdapterHost`. Reserved problem members still win over extensions.
+- **Masked buyer.** The web representation always carries the buyer masked (`Os*** M.`, `o***@gmail.com`, from
+  `buyer-masking.ts`); the clear text is stored but never returned on this channel. POS will unmask in its own
+  representation.
+- **Charge timeout.** `withTimeout` races the gateway against `PAYMENT_TIMEOUT_MS` and always clears its timer. A
+  timeout or a thrown error becomes `UNKNOWN` (202), never a failure; the gateway receives the stable key
+  `purchase:<id>`, so a late charge is still idempotent.
+- **`purchaseStatus`.** The `PAYMENT_DECLINED` extension is `purchaseStatus`, not `status`, which collides with the
+  RFC 9457 member (section 5 and ADR-009 updated).
+- **Tickets.** Codes are inserted with `ON CONFLICT (code) DO NOTHING` and redrawn up to three times, which needs no
+  savepoint. Counters move reserved to sold in tier id order, after the guarded purchase UPDATE, matching the
+  expiry job's lock order (purchase, then tiers).
+- **`UPDATE ... RETURNING`.** TypeORM answers it with `[rows, count]`; `updateReturning` hides that in one place.
+- **Duplicate tier codes** are rejected with 400 before hashing, because the canonical hash sorts by code and could
+  not distinguish two orderings of a repeated one.
+
+**Consequences.** A trip whose tiers use different currencies fails the purchase with a 500; the schema allows it but
+the seed and the API never create one. A web purchase that expires while its charge is in flight answers 409 and keeps
+`refund_required` for a later reconciliation (Phase 3, expiry job).
+
+## ADR-015: Purchase lookup and reservation expiry
+
+**Context.** Phase 3 adds the public lookup by folio and the expiry of stale reservations (CLAUDE.md sections 5 and
+6). Both leave details open: what the lookup may reveal, how overlapping expiry runs stay safe, and what a request
+sees when its reservation expires while the charge is in flight.
+
+**Decision.**
+
+- **Lookup normalization.** The folio is trimmed and upper-cased and the email trimmed and lower-cased, then both are
+  matched together in one SQL statement (`folio = $1 AND buyer_email = $2`). An unknown folio and a wrong email take
+  the same path and throw the same `PURCHASE_NOT_FOUND` with a fixed message, so the two bodies differ only in
+  `requestId`. A POS purchase has no buyer email and can never match. A malformed folio or email is a 400 (the folio
+  shape check does not reveal whether a folio exists).
+- **Current state, any status.** The lookup returns PENDING_PAYMENT, CONFIRMED, PAYMENT_FAILED and EXPIRED purchases
+  with 200 and the buyer masked; `tickets` appear only when CONFIRMED. The log event `purchase.lookup` carries the
+  folio of a hit and never the email.
+- **`expireStale(now)` placement.** It lives in `ReservationExpiryService` (exported from `PurchasesModule`) and takes
+  the clock as an argument, so tests drive it directly and the Phase 8 cron job only calls it. No scheduler is
+  registered yet.
+- **Batch semantics.** One transaction locks up to 100 stale PENDING_PAYMENT purchases (`ORDER BY expires_at ... FOR
+UPDATE SKIP LOCKED`), marks them EXPIRED and releases their seats. Overlapping runs skip each other's rows, so no
+  seat is released twice, and a backlog above 100 is cleared by the next runs. Seats are released once per tier
+  (summed over the batch) in ascending tier id instead of per purchase: two concurrent runs with different purchases
+  would otherwise lock the same tiers in different orders and could deadlock. Purchases with `payment_result`
+  `UNKNOWN` expire like any other pending one. Logs: `reservation.expired` per purchase (id and folio) and
+  `reservation.expired_batch` with the count.
+- **Expiry during the charge.** The expiry run locks the purchase row, so the settlement of the request in flight
+  waits for it and then fails its `status = 'PENDING_PAYMENT'` guard. A SUCCEEDED charge answers 409
+  `PURCHASE_EXPIRED` and records `refund_required = true` with `payment_result = 'SUCCEEDED'`; a DECLINED charge
+  answers 402 with `purchaseStatus: 'EXPIRED'`. In both cases the seats were released once, by the expiry.
+
+**Consequences.** A SUCCEEDED charge after the expiry needs a manual or batch refund; nothing refunds it yet (README
+risks, Phase 8). The 100-purchase batch means a very large backlog takes several runs of the minute-level job.

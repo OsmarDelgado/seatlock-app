@@ -59,6 +59,9 @@ export const ERROR_CODE_HTTP_STATUS: Record<ErrorCode, HttpStatus> = {
 /** Extra problem+json members (e.g. `folio`, `errors`). Reserved members always win over them. */
 export type ProblemExtensions = Record<string, unknown>;
 
+/** Response headers a failed request must carry, e.g. `Retry-After`. */
+export type ProblemHeaders = Record<string, string>;
+
 /**
  * The only error services throw. The global ProblemDetailsFilter turns it into an HTTP response;
  * `message` becomes the problem `detail`, so it must never hold internals or PII.
@@ -68,6 +71,7 @@ export class DomainError extends Error {
         readonly code: ErrorCode,
         message: string,
         readonly extensions: ProblemExtensions = {},
+        readonly headers: ProblemHeaders = {},
     ) {
         super(message);
         this.name = 'DomainError';

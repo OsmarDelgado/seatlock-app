@@ -1,0 +1,27 @@
+/** Idempotency scope of the self-service web channel (POS uses `pos:<cashierId>`). */
+export const WEB_IDEMPOTENCY_SCOPE = 'web';
+
+export const IDEMPOTENCY_KEY_HEADER = 'Idempotency-Key';
+export const IDEMPOTENT_REPLAYED_HEADER = 'Idempotent-Replayed';
+export const RETRY_AFTER_HEADER = 'Retry-After';
+/** Seconds a client should wait before retrying while another request holds the same key. */
+export const IN_USE_RETRY_AFTER_SECONDS = '1';
+
+/** Attempts to find a free folio before giving up (CLAUDE.md section 6). */
+export const MAX_FOLIO_ATTEMPTS = 3;
+/** Attempts to find a free ticket code; a collision of 16 Crockford symbols is practically impossible. */
+export const MAX_TICKET_CODE_ATTEMPTS = 3;
+
+export const CREATE_PURCHASE_THROTTLE = { limit: 20, ttl: 60_000 } as const;
+export const LOOKUP_PURCHASE_THROTTLE = { limit: 10, ttl: 60_000 } as const;
+
+export const FieldMaxLength = {
+    tierCode: 20,
+    folio: 32,
+    buyerName: 120,
+    buyerEmail: 254,
+    paymentToken: 128,
+} as const;
+
+/** Stale purchases expired per run; a backlog is cleared by the next runs (CLAUDE.md section 6). */
+export const EXPIRY_BATCH_SIZE = 100;

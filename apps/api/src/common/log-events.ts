@@ -10,6 +10,15 @@ export const LogEvent = {
     SeedFailed: 'seed.failed',
     HealthDbDown: 'health.db_down',
     HttpInternalError: 'http.internal_error',
+    PurchaseConfirmed: 'purchase.confirmed',
+    PurchaseDeclined: 'purchase.declined',
+    PurchasePaymentUnknown: 'purchase.payment_unknown',
+    PurchaseRefundRequired: 'purchase.refund_required',
+    PurchaseReplayed: 'purchase.replayed',
+    PurchaseFolioCollision: 'purchase.folio_collision',
+    PurchaseLookup: 'purchase.lookup',
+    ReservationExpired: 'reservation.expired',
+    ReservationExpiredBatch: 'reservation.expired_batch',
 } as const;
 
 export type LogEvent = (typeof LogEvent)[keyof typeof LogEvent];

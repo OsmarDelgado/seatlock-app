@@ -3,7 +3,13 @@ import { type ArgumentsHost, Catch, type ExceptionFilter, HttpException, HttpSta
 import type { HttpAdapterHost } from '@nestjs/core';
 import { QueryFailedError } from 'typeorm';
 import { DatabaseConstraint, PostgresErrorCode } from './database-constraints.js';
-import { DomainError, ERROR_CODE_HTTP_STATUS, ErrorCode, type ProblemExtensions } from './domain-error.js';
+import {
+    DomainError,
+    ERROR_CODE_HTTP_STATUS,
+    ErrorCode,
+    type ProblemExtensions,
+    type ProblemHeaders,
+} from './domain-error.js';
 import { LogEvent } from './log-events.js';
 import { ensureRequestId } from './request-id.middleware.js';
 
@@ -15,6 +21,8 @@ export interface ResolvedProblem {
     code: ErrorCode;
     detail?: string;
     extensions: ProblemExtensions;
+    /** Only present when a DomainError carries headers. */
+    headers?: ProblemHeaders;
 }
 
 /** RFC 9457 body. With `type: about:blank` the title is the HTTP status phrase; `code` carries the meaning. */
@@ -80,12 +88,16 @@ function fromPostgresError({ code, constraint }: PostgresErrorFields): ResolvedP
  */
 export function resolveProblem(exception: unknown): ResolvedProblem {
     if (exception instanceof DomainError) {
-        return {
+        const problem: ResolvedProblem = {
             status: exception.status,
             code: exception.code,
             detail: exception.message,
             extensions: exception.extensions,
         };
+        if (Object.keys(exception.headers).length > 0) {
+            problem.headers = exception.headers;
+        }
+        return problem;
     }
     if (exception instanceof HttpException) {
         return fromHttpException(exception);
@@ -141,6 +153,9 @@ export class ProblemDetailsFilter implements ExceptionFilter {
         const { httpAdapter } = this.adapterHost;
         if (httpAdapter.isHeadersSent(response)) {
             return;
+        }
+        for (const [name, value] of Object.entries(problem.headers ?? {})) {
+            httpAdapter.setHeader(response, name, value);
         }
         httpAdapter.setHeader(response, 'Content-Type', PROBLEM_CONTENT_TYPE);
         httpAdapter.reply(response, body, problem.status);

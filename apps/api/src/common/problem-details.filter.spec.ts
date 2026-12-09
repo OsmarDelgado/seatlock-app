@@ -23,6 +23,15 @@ describe('resolveProblem', () => {
         });
     });
 
+    it('exposes the headers of a DomainError only when it has some', () => {
+        const withHeaders = resolveProblem(
+            new DomainError(ErrorCode.IdempotencyKeyInUse, 'In use.', {}, { 'Retry-After': '1' }),
+        );
+
+        expect(withHeaders.headers).toEqual({ 'Retry-After': '1' });
+        expect(resolveProblem(new DomainError(ErrorCode.TripNotFound, 'x'))).not.toHaveProperty('headers');
+    });
+
     it('maps a capacity CHECK violation to 409 INSUFFICIENT_CAPACITY', () => {
         const problem = resolveProblem(
             queryFailed(PostgresErrorCode.CheckViolation, DatabaseConstraint.TicketTiersCapacity),
