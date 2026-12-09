@@ -224,3 +224,27 @@ untyped rows.
 
 **Consequences.** No query-builder abstraction to learn; the SQL in the code is the SQL that runs. Column renames are
 not caught by the compiler, so the E2E tests are the safety net for every query.
+
+## ADR-013: Payment port, purchase codes and request hash
+
+**Context.** CLAUDE.md section 6 defines the simulated gateway, the folio retry on collision and the canonical
+request hash, but not where the payment timeout lives, how tests force a repeated folio, or the exact canonical form.
+
+**Decision.**
+
+- `PaymentGateway` is a port injected through `PAYMENT_GATEWAY`; `PaymentsModule` binds it to `MockPaymentGateway`.
+  The mock answers `tok_timeout` with `UNKNOWN` immediately instead of sleeping. `PAYMENT_TIMEOUT_MS` is enforced by
+  the purchase service around any gateway, so the rule also holds for a real provider and tests stay fast.
+- The mock replays the first outcome for a repeated `idempotencyKey` and its `chargeCount` counts only real charges,
+  which is what the "a single charge" E2E asserts.
+- Folios and ticket codes come from `CodeGenerator` in `common/crypto/code-generator.ts`, an injectable provider
+  backed by `crypto.randomInt` over the Crockford Base32 alphabet. Tests override the provider to force a repeated
+  folio and exercise the savepoint retry.
+- `request_hash` is SHA-256 hex of `JSON.stringify` over an object built with a fixed key order
+  (`scope, tripId, items, buyer, paymentToken`): items sorted by `tierCode` in code-point order (locale independent),
+  email trimmed and lowercased, name trimmed, absent buyer as `null`.
+- `PricingService` rejects non-integer, negative or zero-quantity lines with a `RangeError`: inputs were already
+  validated, so a bad line is a programming error and surfaces as a 500.
+
+**Consequences.** Swapping the mock for a real provider touches only `PaymentsModule`. Changing the canonical form
+changes every hash, so it would break replays of in-flight keys and must be treated as a migration.
