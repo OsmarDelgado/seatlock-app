@@ -401,3 +401,49 @@ idempotency are unchanged.
 **Consequences.** There is no visual regression tooling and no DOM test toolchain (see ADR-016), so the look of each
 page is checked by eye against the reference in the Docker stack. Layout rules rely on `:has()` for the selected
 option card and the mobile footer spacing, which every current browser supports.
+
+## ADR-018: Point-of-sale channel
+
+**Context.** The POS channel sells through the same inventory as the web one. A cashier authenticates with an API key
+(`X-POS-Key`, ADR in the auth commit: SHA-256 digest in `cashiers`, 401/403 codes), and the sale must never be able
+to claim another channel, another cashier or another price.
+
+**Decision.**
+
+- **One flow for both channels.** `PurchasesService.createPurchase(command)` replaced `createWebPurchase`. The
+  command carries a `seller`: `{ channel: 'WEB' }` or `{ channel: 'POS', cashier: { id } }`. The scope
+  (`web` / `pos:<cashierId>`), the stored channel and `cashier_id` are derived from it in one place
+  (`purchase-seller.ts`), and the controllers build it: the web controller says WEB, the POS controller says POS
+  with the cashier the guard authenticated. No request body member can set any of them; the shared DTO whitelist
+  (`forbidNonWhitelisted`) rejects `channel`, `cashierId`, prices and totals with 400.
+- **Per-cashier idempotency.** The scope is part of the unique key and of the request hash, so the same
+  `Idempotency-Key` used by two cashiers, or by the web and a cashier, creates independent purchases. Replays resolve
+  only inside the caller's own scope.
+- **Buyer optional on POS, unmasked.** A counter sale may be anonymous (`buyer` omitted, stored as `NULL`, hashed as
+  `null`); when present it is validated like the web buyer. The representation is chosen from the stored channel:
+  POS purchases return the buyer as stored (or `null`) plus `cashier: { id, name }`; web purchases keep the masked
+  buyer and carry no `cashier` member. The cashier id and name are joined from `cashiers`; the key digest is never
+  selected.
+- **`Location`.** POS answers 201 and 202 with `Location: /api/pos/purchases/{folio}`, and an idempotent replay that
+  returns 201 or 202 carries it too (plus `Idempotent-Replayed: true`), so a client that lost the first response can
+  still poll. The web channel has no resource addressable by folio alone, so it never sends `Location`. An error
+  response (402, 409...) has none.
+- **GET only for the cashier's own sales.** `GET /pos/purchases/:folio` finds the purchase by folio AND
+  `channel = 'POS'` AND `cashier_id = <authenticated cashier>`. Anything else (unknown folio, a web purchase, another
+  cashier's sale) is the same 404 `PURCHASE_NOT_FOUND`, so a valid key cannot be used to read web buyers' personal
+  data, a colleague's sales, or to enumerate folios. A malformed folio is a 400 `VALIDATION_ERROR`, like the web
+  lookup (the shape check lives in `folio-shape.ts`, shared by both). The folio is trimmed and upper-cased.
+- **Web lookup never returns POS purchases.** `findWebByFolioAndEmail` filters `channel = 'WEB'`. Before this change
+  a POS purchase with a buyer email recorded would have matched a web lookup with its folio and that email, which
+  would have bypassed the masking and the cashier-only rule. An e2e test pins it.
+- **Rate limits and failed authentication.** `POST /pos/purchases` shares the 20 per minute limit of
+  `POST /purchases`; `GET` falls under the global 100 per minute. The global throttler runs before the guard, so wrong
+  keys are counted per IP but there is no per-key lockout or backoff beyond that (see the README risks).
+- **Logs.** Purchase events carry `channel` and `cashierId` (never the key, the digest, the email or the token).
+- **Shared DTO classes.** `PurchaseItemBody`, `BuyerBody` and `PaymentBody` moved to their own files under
+  `purchases/dto/` because two requests use them; each request keeps its own file (`CreatePurchaseBody`,
+  `CreatePosPurchaseBody`).
+
+**Consequences.** Adding a channel is a new seller variant and a controller, not a second purchase flow. A cashier who
+needs to see a sale made by a colleague cannot: that is deliberate until there is a supervisor role. The POS
+`Location` hard-codes the `/api` global prefix in `purchases.constants.ts`.

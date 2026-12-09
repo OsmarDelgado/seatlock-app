@@ -6,8 +6,10 @@ export function hashPosKey(key: string): string {
 }
 
 /**
- * Constant-time equality of two key digests. Both are compared as raw bytes of equal length, so the
- * comparison never short-circuits on content. A length mismatch (never a valid digest pair) is simply false.
+ * Equality of two key digests with `timingSafeEqual`, as defence in depth. The cashier is found by an SQL lookup
+ * on the digest, which is not constant-time; it leaks no usable timing oracle because the digest of a
+ * high-entropy key cannot be steered by an attacker. Both digests are compared as raw bytes of equal length; a
+ * length mismatch (never a valid digest pair) is simply false.
  */
 export function isSameKeyHash(presentedHash: string, storedHash: string): boolean {
     const presented = Buffer.from(presentedHash, 'hex');

@@ -13,8 +13,8 @@ Three guarantees drive the design:
 | Never lock inventory forever | Reservations carry an `expires_at` and `ReservationExpiryService.expireStale()` releases them. **The scheduler that calls it is not built yet** (see below).             | [Reservation expiry](#reservation-expiry) and [Limitations](#known-limitations-and-risks) |
 
 > **Current status.** The web channel is complete: search, purchase, lookup by folio, and a React client. The
-> point-of-sale (POS) channel and the scheduled expiry job are not implemented; they are described only under
-> [Roadmap](#roadmap).
+> point-of-sale (POS) API is available (`POST /pos/purchases`, `GET /pos/purchases/:folio`). The cashier screen
+> (`/pos`) and the scheduled expiry job are not built; they are described only under [Roadmap](#roadmap).
 
 ## Contents
 
@@ -196,6 +196,45 @@ HTTP/1.1 402 Payment Required
 With a fresh key, `tok_timeout` answers 202: the outcome is unknown, so the seats stay held until the reservation
 expires. The body is the purchase with `"status":"PENDING_PAYMENT"` and no `tickets`.
 
+### Sell at the point of sale
+
+POS requests carry the cashier key in `X-POS-Key`. The seed creates a development cashier whose key is
+`dev-pos-key-change-me-0001` (the `SEED_POS_API_KEY` default in `docker-compose.yml`; local use only). The body is the
+web body, and `buyer` may be left out for an anonymous counter sale. The channel and the cashier come from the key.
+
+```bash
+POS_KEY=dev-pos-key-change-me-0001
+KEY=$(uuidgen)
+curl -i -X POST "$API/pos/purchases" \
+  -H "X-POS-Key: $POS_KEY" -H "Idempotency-Key: $KEY" -H 'Content-Type: application/json' \
+  -d '{"tripId":"'$TRIP'","items":[{"tierCode":"GENERAL","quantity":2}],
+       "buyer":{"name":"Ana Perez","email":"ana@example.com"},"payment":{"token":"tok_success"}}'
+```
+
+```text
+HTTP/1.1 201 Created
+location: /api/pos/purchases/SLK-B5HZ-7168-66R6
+{"folio":"SLK-B5HZ-7168-66R6","status":"CONFIRMED","channel":"POS",
+ "cashier":{"id":"00000000-0000-4000-8000-000000000301","name":"Development cashier"},
+ "trip":{ ... },"items":[ ... ],"totalCents":178000,"currency":"MXN",
+ "buyer":{"name":"Ana Perez","email":"ana@example.com"},"createdAt":"...","confirmedAt":"...","expiresAt":"...",
+ "tickets":[{"code":"G178VFWSP6NK7B9T","tierCode":"GENERAL"},{"code":"WZ2R5S0MQPFEEY9B","tierCode":"GENERAL"}]}
+```
+
+The buyer is not masked here, and a sale without `buyer` answers `"buyer":null`. Repeating the request with the same
+`KEY` and body replays it (`idempotent-replayed: true`, same `location`). Another cashier, or the web, can use the same
+`KEY` without colliding. A 202 (`tok_timeout`) also carries `location`: poll it until the status settles.
+
+Read a sale back with the `Location` path. Only the cashier who made the sale can read it:
+
+```bash
+curl "http://localhost:3000/api/pos/purchases/SLK-B5HZ-7168-66R6" -H "X-POS-Key: $POS_KEY"
+# 200 with the purchase; a web purchase, another cashier's sale or an unknown folio is 404 PURCHASE_NOT_FOUND
+```
+
+Without the header the answer is 401 `POS_KEY_REQUIRED`; a wrong key is 401 `POS_KEY_INVALID`. The public lookup
+below never returns a POS purchase.
+
 ### Look a purchase up
 
 The lookup needs the folio and the buyer email. The response is the purchase in its current state with the buyer
@@ -283,7 +322,7 @@ Foreign keys use `ON DELETE RESTRICT`. The schema comes from one handwritten mig
 erDiagram
     trips ||--o{ ticket_tiers : "has"
     trips ||--o{ purchases : "is booked in"
-    cashiers |o--o{ purchases : "sells (POS, planned)"
+    cashiers |o--o{ purchases : "sells (POS)"
     purchases ||--|{ purchase_items : "contains"
     ticket_tiers ||--o{ purchase_items : "is bought as"
     purchase_items ||--o{ tickets : "issues"
@@ -431,7 +470,7 @@ Why this is safe:
 
 ### Idempotency resolution
 
-`Idempotency-Key` is required, must be a UUID, and is scoped to the channel (`web`). The request hash is a SHA-256
+`Idempotency-Key` is required, must be a UUID, and is scoped to the seller: `web` for the web channel and `pos:<cashierId>` for each cashier. The request hash is a SHA-256
 of the canonical request (trip, items sorted by tier code, normalised buyer, payment token). When the insert finds
 an existing row for the key:
 
@@ -492,14 +531,16 @@ A healthy database prints `(0 rows)`. The end-to-end suites run the same query a
 
 Base path `/api`. Interactive documentation (Swagger) exists only outside production.
 
-| Method and path               | Purpose                                       | Success  | Errors                       |
-| ----------------------------- | --------------------------------------------- | -------- | ---------------------------- |
-| `GET /health`                 | Liveness and database check                   | 200      | 503 `SERVICE_UNAVAILABLE`    |
-| `GET /trips`                  | Search trips, paginated                       | 200      | 400                          |
-| `GET /trips/:id`              | Trip, `salesOpen` and tiers with availability | 200      | 400, 404                     |
-| `GET /trips/:id/availability` | Seats left per tier                           | 200      | 400, 404                     |
-| `POST /purchases`             | Buy tickets (web channel)                     | 201, 202 | 400, 402, 404, 409, 422, 429 |
-| `POST /purchases/lookup`      | Find a purchase by folio and buyer email      | 200      | 400, 404, 429                |
+| Method and path               | Purpose                                       | Success  | Errors                                 |
+| ----------------------------- | --------------------------------------------- | -------- | -------------------------------------- |
+| `GET /health`                 | Liveness and database check                   | 200      | 503 `SERVICE_UNAVAILABLE`              |
+| `GET /trips`                  | Search trips, paginated                       | 200      | 400                                    |
+| `GET /trips/:id`              | Trip, `salesOpen` and tiers with availability | 200      | 400, 404                               |
+| `GET /trips/:id/availability` | Seats left per tier                           | 200      | 400, 404                               |
+| `POST /purchases`             | Buy tickets (web channel)                     | 201, 202 | 400, 402, 404, 409, 422, 429           |
+| `POST /purchases/lookup`      | Find a purchase by folio and buyer email      | 200      | 400, 404, 429                          |
+| `POST /pos/purchases`         | Sell tickets at the point of sale             | 201, 202 | 400, 401, 402, 403, 404, 409, 422, 429 |
+| `GET /pos/purchases/:folio`   | Read back one of the cashier's own sales      | 200      | 400, 401, 403, 404                     |
 
 **`GET /trips` query.** `origin` and `destination` (exact, case-insensitive), `date` (`YYYY-MM-DD`, a local day in
 `BUSINESS_TIMEZONE`), `page` (default 1) and `limit` (default 20, max 50). Without `date`, only future departures are
@@ -521,15 +562,27 @@ with `status: "CANCELLED"`.
 Prices, totals and the channel are never accepted from the client. Unknown properties are rejected (400). A tier
 code may appear once; the number of items and the total quantity are bounded by configuration.
 
-**Purchase representation** (201, 202 and lookup): `folio`, `status`, `channel`, `trip`, `items`, `totalCents`,
-`currency`, `buyer` (masked), `createdAt`, `confirmedAt`, `expiresAt`, and `tickets` only when `CONFIRMED`.
+**POS endpoints.** Both need the header `X-POS-Key: <cashier key>`: missing is 401 `POS_KEY_REQUIRED`, unknown is 401
+`POS_KEY_INVALID`, a deactivated cashier is 403 `CASHIER_INACTIVE`. `POST /pos/purchases` takes the same body and
+`Idempotency-Key` as `POST /purchases`, except that `buyer` is optional (an anonymous counter sale). The channel and
+the cashier come from the key, never from the body, and the idempotency scope is per cashier, so two cashiers (or the
+web) can reuse the same key without colliding. It answers 201 or 202 with `Location: /api/pos/purchases/{folio}`
+(also on an idempotent replay); the status codes otherwise match the web endpoint. `GET /pos/purchases/:folio` returns
+the purchase only if it is a POS sale made by the calling cashier; a web purchase, another cashier's sale and an
+unknown folio are the same 404 `PURCHASE_NOT_FOUND`, and a malformed folio is 400. The web lookup never returns a POS
+purchase.
+
+**Purchase representation** (201, 202, lookup and POS): `folio`, `status`, `channel`, `trip`, `items`, `totalCents`,
+`currency`, `buyer`, `createdAt`, `confirmedAt`, `expiresAt`, and `tickets` only when `CONFIRMED`. On the web
+channel `buyer` is masked; on POS it is shown as stored (or `null` for an anonymous sale) and the purchase also
+carries `cashier: { id, name }`.
 
 **Headers.** `Idempotent-Replayed: true` marks a replay. `Retry-After` accompanies `IDEMPOTENCY_KEY_IN_USE`.
 `X-Request-Id` is honoured when it matches `^[A-Za-z0-9._-]{1,64}$`, otherwise generated; it is returned in every
 response and in every error body. `X-RateLimit-*` headers report the throttle state.
 
-**Rate limits** (per client IP, per minute): 100 for the whole API, 20 for `POST /purchases`, 10 for
-`POST /purchases/lookup`. Exceeding them answers 429 `RATE_LIMITED`.
+**Rate limits** (per client IP, per minute): 100 for the whole API, 20 for `POST /purchases` and
+`POST /pos/purchases`, 10 for `POST /purchases/lookup`. Exceeding them answers 429 `RATE_LIMITED`.
 
 ### Errors
 
@@ -546,24 +599,26 @@ Errors use `application/problem+json` (RFC 9457). `code` is stable and is what c
 }
 ```
 
-| `code`                             | HTTP | When                                                              |
-| ---------------------------------- | ---- | ----------------------------------------------------------------- |
-| `VALIDATION_ERROR`                 | 400  | Invalid input; adds `errors: [{ field, messages }]`               |
-| `IDEMPOTENCY_KEY_REQUIRED`         | 400  | Missing `Idempotency-Key` (a malformed one is `VALIDATION_ERROR`) |
-| `PAYMENT_DECLINED`                 | 402  | Declined; adds `folio` and `purchaseStatus`                       |
-| `TRIP_NOT_FOUND`, `TIER_NOT_FOUND` | 404  | Unknown trip, or a tier code the trip does not have               |
-| `PURCHASE_NOT_FOUND`               | 404  | Unknown folio or wrong email (identical response)                 |
-| `NOT_FOUND`                        | 404  | No route matches                                                  |
-| `TRIP_NOT_ON_SALE`                 | 409  | Cancelled trip, or inside the sales cutoff                        |
-| `INSUFFICIENT_CAPACITY`            | 409  | Not enough seats in a tier                                        |
-| `IDEMPOTENCY_KEY_IN_USE`           | 409  | Same key still being processed; retry after 1 second              |
-| `PURCHASE_EXPIRED`                 | 409  | The reservation expired before the payment was confirmed          |
-| `CONFLICT`                         | 409  | Any other unique violation                                        |
-| `IDEMPOTENCY_KEY_REUSED`           | 422  | Same key with a different request                                 |
-| `PAYLOAD_TOO_LARGE`                | 413  | JSON body over 16 kB                                              |
-| `RATE_LIMITED`                     | 429  | Too many requests                                                 |
-| `INTERNAL_ERROR`                   | 500  | Unexpected failure; no message, stack or SQL is exposed           |
-| `SERVICE_UNAVAILABLE`              | 503  | `GET /health` when the database does not answer                   |
+| `code`                                | HTTP | When                                                                                           |
+| ------------------------------------- | ---- | ---------------------------------------------------------------------------------------------- |
+| `VALIDATION_ERROR`                    | 400  | Invalid input; adds `errors: [{ field, messages }]`                                            |
+| `IDEMPOTENCY_KEY_REQUIRED`            | 400  | Missing `Idempotency-Key` (a malformed one is `VALIDATION_ERROR`)                              |
+| `POS_KEY_REQUIRED`, `POS_KEY_INVALID` | 401  | Missing or unknown `X-POS-Key`                                                                 |
+| `PAYMENT_DECLINED`                    | 402  | Declined; adds `folio` and `purchaseStatus`                                                    |
+| `CASHIER_INACTIVE`                    | 403  | The key belongs to a deactivated cashier                                                       |
+| `TRIP_NOT_FOUND`, `TIER_NOT_FOUND`    | 404  | Unknown trip, or a tier code the trip does not have                                            |
+| `PURCHASE_NOT_FOUND`                  | 404  | Unknown folio or wrong email; on POS also a web or another cashier's sale (identical response) |
+| `NOT_FOUND`                           | 404  | No route matches                                                                               |
+| `TRIP_NOT_ON_SALE`                    | 409  | Cancelled trip, or inside the sales cutoff                                                     |
+| `INSUFFICIENT_CAPACITY`               | 409  | Not enough seats in a tier                                                                     |
+| `IDEMPOTENCY_KEY_IN_USE`              | 409  | Same key still being processed; retry after 1 second                                           |
+| `PURCHASE_EXPIRED`                    | 409  | The reservation expired before the payment was confirmed                                       |
+| `CONFLICT`                            | 409  | Any other unique violation                                                                     |
+| `IDEMPOTENCY_KEY_REUSED`              | 422  | Same key with a different request                                                              |
+| `PAYLOAD_TOO_LARGE`                   | 413  | JSON body over 16 kB                                                                           |
+| `RATE_LIMITED`                        | 429  | Too many requests                                                                              |
+| `INTERNAL_ERROR`                      | 500  | Unexpected failure; no message, stack or SQL is exposed                                        |
+| `SERVICE_UNAVAILABLE`                 | 503  | `GET /health` when the database does not answer                                                |
 
 ## Configuration
 
@@ -598,25 +653,26 @@ Development-only values: the database password and `SEED_POS_API_KEY` defaults i
 
 Full text in [`docs/decisions.md`](docs/decisions.md).
 
-| ADR                                                                                              | Outcome                                                                           |
-| ------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------- |
-| [001](docs/decisions.md#adr-001-keep-nodeadapter-as-the-http-adapter)                            | Keep `NodeAdapter`; only `main.ts` and the test helper know the adapter           |
-| [002](docs/decisions.md#adr-002-pnpm-12-build-script-and-release-age-policy)                     | Explicit allow/deny list for dependency build scripts                             |
-| [003](docs/decisions.md#adr-003-environment-validation-defaults)                                 | DB settings are required; everything else has a safe default                      |
-| [004](docs/decisions.md#adr-004-health-endpoint-answers-503-through-serviceunavailableexception) | Health keeps a plain JSON contract (superseded in part by 009)                    |
-| [005](docs/decisions.md#adr-005-claudemd-is-excluded-from-prettier)                              | The hand-maintained project guide is excluded from Prettier                       |
-| [006](docs/decisions.md#adr-006-docker-images-and-the-api-deploy-output)                         | Multi-stage images; the API runtime holds only `dist` and production dependencies |
-| [007](docs/decisions.md#adr-007-initial-schema-conventions)                                      | Named constraints, explicit `updated_at` writes, no triggers                      |
-| [008](docs/decisions.md#adr-008-development-seed)                                                | Idempotent seed with fixed ids and relative dates                                 |
-| [009](docs/decisions.md#adr-009-error-contract-details-problemjson)                              | `type` is `about:blank`; extra non-business codes; no internals in errors         |
-| [010](docs/decisions.md#adr-010-trip-search-details)                                             | Local-day window in SQL, stable ordering, two queries per search                  |
-| [011](docs/decisions.md#adr-011-trip-detail-and-availability)                                    | Tiers cheapest first; `salesOpen` is a pure function                              |
-| [012](docs/decisions.md#adr-012-repositories-use-typed-raw-sql)                                  | One repository style: typed raw SQL                                               |
-| [013](docs/decisions.md#adr-013-payment-port-purchase-codes-and-request-hash)                    | Payment port; Crockford codes; canonical request hash                             |
-| [014](docs/decisions.md#adr-014-web-purchase-flow-decisions)                                     | One database clock; status via web `Response`; masked buyer; `purchaseStatus`     |
-| [015](docs/decisions.md#adr-015-purchase-lookup-and-reservation-expiry)                          | Identical 404 on lookup; batched, deadlock-free expiry                            |
-| [016](docs/decisions.md#adr-016-web-frontend-decisions)                                          | Sandbox payment choice; key per attempt; 5 s polling; no PII persistence          |
-| [017](docs/decisions.md#adr-017-web-redesign)                                                    | Design tokens, CSP-safe styling, accessibility kept                               |
+| ADR                                                                                              | Outcome                                                                            |
+| ------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------- |
+| [001](docs/decisions.md#adr-001-keep-nodeadapter-as-the-http-adapter)                            | Keep `NodeAdapter`; only `main.ts` and the test helper know the adapter            |
+| [002](docs/decisions.md#adr-002-pnpm-12-build-script-and-release-age-policy)                     | Explicit allow/deny list for dependency build scripts                              |
+| [003](docs/decisions.md#adr-003-environment-validation-defaults)                                 | DB settings are required; everything else has a safe default                       |
+| [004](docs/decisions.md#adr-004-health-endpoint-answers-503-through-serviceunavailableexception) | Health keeps a plain JSON contract (superseded in part by 009)                     |
+| [005](docs/decisions.md#adr-005-claudemd-is-excluded-from-prettier)                              | The hand-maintained project guide is excluded from Prettier                        |
+| [006](docs/decisions.md#adr-006-docker-images-and-the-api-deploy-output)                         | Multi-stage images; the API runtime holds only `dist` and production dependencies  |
+| [007](docs/decisions.md#adr-007-initial-schema-conventions)                                      | Named constraints, explicit `updated_at` writes, no triggers                       |
+| [008](docs/decisions.md#adr-008-development-seed)                                                | Idempotent seed with fixed ids and relative dates                                  |
+| [009](docs/decisions.md#adr-009-error-contract-details-problemjson)                              | `type` is `about:blank`; extra non-business codes; no internals in errors          |
+| [010](docs/decisions.md#adr-010-trip-search-details)                                             | Local-day window in SQL, stable ordering, two queries per search                   |
+| [011](docs/decisions.md#adr-011-trip-detail-and-availability)                                    | Tiers cheapest first; `salesOpen` is a pure function                               |
+| [012](docs/decisions.md#adr-012-repositories-use-typed-raw-sql)                                  | One repository style: typed raw SQL                                                |
+| [013](docs/decisions.md#adr-013-payment-port-purchase-codes-and-request-hash)                    | Payment port; Crockford codes; canonical request hash                              |
+| [014](docs/decisions.md#adr-014-web-purchase-flow-decisions)                                     | One database clock; status via web `Response`; masked buyer; `purchaseStatus`      |
+| [015](docs/decisions.md#adr-015-purchase-lookup-and-reservation-expiry)                          | Identical 404 on lookup; batched, deadlock-free expiry                             |
+| [016](docs/decisions.md#adr-016-web-frontend-decisions)                                          | Sandbox payment choice; key per attempt; 5 s polling; no PII persistence           |
+| [017](docs/decisions.md#adr-017-web-redesign)                                                    | Design tokens, CSP-safe styling, accessibility kept                                |
+| [018](docs/decisions.md#adr-018-point-of-sale-channel)                                           | One purchase flow per seller; per-cashier keys; cashier reads only their own sales |
 
 ## Assumptions and edge cases
 
@@ -636,6 +692,9 @@ Full text in [`docs/decisions.md`](docs/decisions.md).
 | Payment succeeds after the hold expired | 409 `PURCHASE_EXPIRED`; purchase gets `refund_required = true` and a `purchase.refund_required` warning log               |
 | Lookup anti-enumeration                 | Unknown folio and wrong email produce the same 404 body (only `requestId` differs)                                        |
 | Buyer privacy                           | The web channel returns the buyer masked (`An*** P.`, `a***@example.com`); the clear value is stored                      |
+| POS buyer                               | Optional; shown unmasked to the cashier who made the sale, `null` for an anonymous one                                    |
+| POS read access                         | A cashier reads only their own POS sales; any other folio is the same 404                                                 |
+| POS idempotency                         | Keys are scoped per cashier (`pos:<cashierId>`) and separate from the web scope                                           |
 | Folio or ticket code collision          | Folio: savepoint, new folio, up to 3 attempts. Ticket code: `ON CONFLICT DO NOTHING`, redraw up to 3 times                |
 | Folio and code format                   | Folio `SLK-XXXX-XXXX-XXXX`, ticket code 16 characters; Crockford Base32 from `crypto.randomInt`, never sequential         |
 | Request id                              | Honoured from `X-Request-Id` when valid, otherwise generated; present in responses, errors and logs                       |
@@ -669,7 +728,8 @@ requests only), `format`, `lint`, `typecheck`, `test` and `test-e2e` (against a 
 | Errors         | No stack, SQL or internal message ever reaches a response; every error carries a `requestId` to find the log |
 | HTTP hardening | `helmet` on the API; CSP, `X-Frame-Options` and related headers from nginx on the static site                |
 | Input          | Whitelisted DTOs (unknown properties rejected), length limits on every string, 16 kB JSON body limit         |
-| Pricing        | Prices, totals and channel always come from the server, never from the request                               |
+| Pricing        | Prices, totals, channel and cashier always come from the server, never from the request                      |
+| POS access     | `X-POS-Key` is stored as a SHA-256 digest and never logged or echoed; a cashier reads only their own sales   |
 | Rate limiting  | Per client IP; nginx overwrites `X-Forwarded-For` with the real peer address                                 |
 | Buyer data     | Masked in responses; the web client never stores the email in a URL, `localStorage` or `sessionStorage`      |
 | Secrets        | None committed; `.env` is git-ignored and `.env.example` holds local-only values                             |
@@ -686,6 +746,8 @@ Read this before deploying anywhere beyond a local machine.
 | `refund_required` has no consumer                                                              | A charge that lands after expiry is flagged but nobody refunds it                                                           | Refund and reconciliation process                                   |
 | The mock gateway is bound unconditionally, and any unknown token is declined                   | A production deployment could not take real payments; nothing blocks starting it that way                                   | Select the gateway by environment; refuse the mock in production    |
 | The `migrate` service seeds the development data, including a cashier with a known default key | A production-like stack ships demo trips and a default key                                                                  | Skip the seed in production; require a real key                     |
+| POS keys are a single SHA-256 digest of a high-entropy key, not a slow hash                    | Safe only while keys are long and random; a short or guessable key could be recovered from a database leak                  | Generate keys server-side, or move to a keyed or slow hash          |
+| Failed `X-POS-Key` attempts are limited only by the global 100 per minute per IP               | Online guessing is slowed, not locked out; there is no per-key backoff or alerting                                          | Per-IP failure counters and alerts                                  |
 | The mock gateway remembers idempotency keys in memory                                          | A restart forgets them; only matters for the mock                                                                           | Not needed once a real provider is used                             |
 | Seed dates are relative to the first run (`ON CONFLICT DO NOTHING`)                            | On an old volume the seeded trips eventually depart in the past                                                             | `docker compose down -v` to refresh                                 |
 | Tiers of one trip with different currencies                                                    | The schema allows it; a purchase across them fails with a 500                                                               | Constrain currency per trip or support mixed currencies             |
@@ -701,16 +763,16 @@ Read this before deploying anywhere beyond a local machine.
 
 Planned, in rough order. None of this exists yet.
 
-| Item                      | Notes                                                                                                                                                                                                                                   |
-| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Scheduled expiry          | `ReservationExpiryJob` every 60 seconds calling `expireStale()`, switchable with `JOBS_ENABLED`; closes the first risk above                                                                                                            |
-| Point-of-sale channel     | Cashier API key (stored as SHA-256, compared in constant time), `POST /pos/purchases`, `GET /pos/purchases/:folio` with the buyer unmasked, and a `/pos` screen. The `cashiers` table and the `POS` channel already exist in the schema |
-| Production hardening      | Gate the mock gateway and the development seed by environment, review proxy trust, keep Swagger off in production (already so)                                                                                                          |
-| UUIDv7 primary keys       | Native `uuidv7()` needs PostgreSQL 18; on 17, generate in the application. Replace `@IsUUID('4')` with a version-agnostic check                                                                                                         |
-| Safer lookup              | One-time code or magic link instead of folio plus email                                                                                                                                                                                 |
-| Confirmation email        | Sent from a transactional outbox so a purchase and its notification cannot diverge                                                                                                                                                      |
-| Refund and reconciliation | Process `refund_required` purchases and reconcile unknown payments with the provider                                                                                                                                                    |
-| OpenAPI export            | Publish the Swagger document as a build artifact                                                                                                                                                                                        |
+| Item                      | Notes                                                                                                                                                 |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Scheduled expiry          | `ReservationExpiryJob` every 60 seconds calling `expireStale()`, switchable with `JOBS_ENABLED`; closes the first risk above                          |
+| Cashier screen (`/pos`)   | Web screen for cashiers on top of the POS API: key kept in memory, trip search, quantities, optional buyer, sandbox payment and polling of `Location` |
+| Production hardening      | Gate the mock gateway and the development seed by environment, review proxy trust, keep Swagger off in production (already so)                        |
+| UUIDv7 primary keys       | Native `uuidv7()` needs PostgreSQL 18; on 17, generate in the application. Replace `@IsUUID('4')` with a version-agnostic check                       |
+| Safer lookup              | One-time code or magic link instead of folio plus email                                                                                               |
+| Confirmation email        | Sent from a transactional outbox so a purchase and its notification cannot diverge                                                                    |
+| Refund and reconciliation | Process `refund_required` purchases and reconcile unknown payments with the provider                                                                  |
+| OpenAPI export            | Publish the Swagger document as a build artifact                                                                                                      |
 
 ## Contributing
 

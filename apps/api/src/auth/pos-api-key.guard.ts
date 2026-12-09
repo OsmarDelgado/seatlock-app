@@ -34,6 +34,8 @@ export class PosApiKeyGuard implements CanActivate {
             throw this.reject(requestId, 'invalid_key', ErrorCode.PosKeyInvalid, 'The POS key is not valid.');
         }
 
+        // The lookup by digest is plain SQL (not constant-time); the digest of a high-entropy key gives no usable
+        // timing oracle, and the timingSafeEqual below is defence in depth.
         const keyHash = hashPosKey(key);
         const cashier = await this.cashiers.findByKeyHash(keyHash);
         if (cashier === null || !isSameKeyHash(keyHash, cashier.apiKeyHash)) {
