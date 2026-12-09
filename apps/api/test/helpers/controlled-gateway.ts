@@ -15,9 +15,26 @@ export class ControlledGateway implements PaymentGateway {
     /** `result` is what the held charge answers once the gate opens. */
     constructor(private readonly result: ChargeResult = ChargeResult.Succeeded) {}
 
+    private readonly chargeWaiters: { count: number; resolve: () => void }[] = [];
+
+    /** Resolves once at least `count` charges are being held, so a test knows that many requests are in flight. */
+    whenCharged(count: number): Promise<void> {
+        if (this.charges >= count) {
+            return Promise.resolve();
+        }
+        return new Promise<void>((resolve) => {
+            this.chargeWaiters.push({ count, resolve });
+        });
+    }
+
     async charge(): Promise<ChargeOutcome> {
         this.charges += 1;
         this.signalStarted();
+        for (const waiter of this.chargeWaiters) {
+            if (this.charges >= waiter.count) {
+                waiter.resolve();
+            }
+        }
         await this.gate;
         if (this.result === ChargeResult.Succeeded) {
             return { result: this.result, reference: 'ref_controlled' };
