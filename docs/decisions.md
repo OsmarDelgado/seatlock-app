@@ -203,3 +203,24 @@ or where the sales window is computed.
   one a 404 `TRIP_NOT_FOUND`. The fixed seed ids were checked and already are valid v4 (a unit test guards it).
 
 **Consequences.** The availability shown is informational: the conditional `UPDATE` in Phase 3 is the real check.
+
+## ADR-012: Repositories use typed raw SQL
+
+**Context.** CLAUDE.md section 8 allowed SQL or the TypeORM QueryBuilder in repositories. The purchase flow
+(section 6) needs `INSERT ... ON CONFLICT DO NOTHING RETURNING`, a `SAVEPOINT`, conditional `UPDATE ... RETURNING`
+and `FOR UPDATE SKIP LOCKED`, where reading the exact statement is what makes the concurrency guarantees
+reviewable. Read queries with aggregates (`MIN`, `SUM`, `array_agg`) would need `getRawMany()`, which also returns
+untyped rows.
+
+**Decision.**
+
+- Every repository writes typed raw SQL: the result is assigned to a row type declared next to the repository and
+  mapped to a domain object before it leaves (section 8, typed SQL). One style across modules keeps them predictable.
+- Values are always bound parameters (`$n`). The only text placed into a statement is a constant fragment defined in
+  code, such as the shared trip-search filters or a clause picked from the `TripSearchOrder` allowlist; nothing that
+  comes from a request is ever interpolated.
+- Optional filters use the `($n::type IS NULL OR ...)` pattern. `pg` sends unnamed statements, which PostgreSQL plans
+  with the actual parameter values, so the null branches fold away and the route index stays usable.
+
+**Consequences.** No query-builder abstraction to learn; the SQL in the code is the SQL that runs. Column renames are
+not caught by the compiler, so the E2E tests are the safety net for every query.
