@@ -173,7 +173,7 @@ export function CheckoutForm({ trip, header, onAvailabilityStale }: CheckoutForm
                             const availability = seatAvailability(tier.available);
                             return (
                                 <li key={tier.code} className={tier.available === 0 ? 'tier tier--sold-out' : 'tier'}>
-                                    <div className="tier__info">
+                                    <div>
                                         <p className="tier__name">
                                             {tier.name} <Badge tone={availability.tone}>{availability.label}</Badge>
                                         </p>
@@ -253,7 +253,7 @@ export function CheckoutForm({ trip, header, onAvailabilityStale }: CheckoutForm
                 <h2 id="summary-heading" className="summary__title">
                     Order summary
                 </h2>
-                <div className="summary__body" aria-live="polite">
+                <div aria-live="polite">
                     <div className="summary__lines">
                         {lines.length === 0 ? (
                             <p className="muted">No tickets selected yet.</p>

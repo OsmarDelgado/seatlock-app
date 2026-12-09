@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router';
 import { lookupPurchase } from '../api/client';
 import type { Purchase } from '../api/types';
 import { ErrorNotice } from '../components/ErrorNotice';
+import { GuidanceNotice } from '../components/GuidanceNotice';
 import { Field } from '../components/Field';
 import { PageHeading } from '../components/PageHeading';
 import { PurchaseSummary } from '../components/PurchaseSummary';
@@ -27,14 +28,12 @@ const FOLIO_MAX_LENGTH = 40;
 function FoundPurchase({ purchase, onCheckAgain }: { purchase: Purchase; onCheckAgain: () => void }) {
     const guidance = guidanceFor(purchase.status, purchase.folio);
     return (
-        <section aria-label="Purchase found">
-            <p className={`notice notice--${guidance.tone}`}>{guidance.message}</p>
+        <section aria-label="Purchase found" className="stack">
+            <GuidanceNotice purchase={purchase} />
             {guidance.canCheckAgain && (
-                <p>
-                    <button type="button" className="button" onClick={onCheckAgain}>
-                        Check again
-                    </button>
-                </p>
+                <button type="button" className="button page-action" onClick={onCheckAgain}>
+                    Check again
+                </button>
             )}
             <PurchaseSummary purchase={purchase} />
         </section>
@@ -104,17 +103,25 @@ export function LookupPage() {
 
     return (
         <>
-            <PageHeading>Find my purchase</PageHeading>
-            <p className="muted">Enter the folio you received and the email used for the purchase.</p>
+            <div className="page-header">
+                <PageHeading>Find my purchase</PageHeading>
+                <p className="lead">
+                    Enter your folio and the email you bought with to see your tickets and payment status.
+                </p>
+            </div>
             <form
                 key={prefill}
-                className="lookup-form"
+                className="card form-row form-row--lookup"
                 noValidate
                 aria-busy={loading}
                 onSubmit={handleSubmit}
                 onChange={handleChange}
             >
-                <Field label="Folio" hint="Looks like SLK-7K3M-Q9XD-2HPA" error={errors.folio}>
+                <Field
+                    label="Folio"
+                    hint="The folio from your confirmation, for example SLK-7K3M-Q9XD-2HPA"
+                    error={errors.folio}
+                >
                     {(control) => (
                         <input
                             {...control}
@@ -127,7 +134,7 @@ export function LookupPage() {
                         />
                     )}
                 </Field>
-                <Field label="Email" error={errors.email}>
+                <Field label="Email" hint="Use the email you bought with" error={errors.email}>
                     {(control) => (
                         <input
                             {...control}
@@ -138,8 +145,8 @@ export function LookupPage() {
                         />
                     )}
                 </Field>
-                <button type="submit" className="button" disabled={loading}>
-                    {loading ? 'Searching…' : 'Find purchase'}
+                <button type="submit" className="button form-row__submit" disabled={loading} aria-busy={loading}>
+                    {loading ? 'Looking up…' : 'Look up purchase'}
                 </button>
             </form>
 

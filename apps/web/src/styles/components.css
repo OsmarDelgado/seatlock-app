@@ -36,12 +36,18 @@ fieldset.card > legend + * {
     clear: both;
 }
 
-.card__heading {
+.card__header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-1) var(--space-2);
     margin-bottom: var(--space-2);
 }
 
 .eyebrow {
     font: var(--text-label);
+    letter-spacing: 0;
     color: var(--color-on-surface-muted);
 }
 
@@ -152,6 +158,9 @@ input[aria-invalid='true'] {
 .form-row {
     display: grid;
     gap: var(--space-2);
+}
+
+.lead + .form-row {
     margin-top: var(--space-3);
 }
 
@@ -406,4 +415,14 @@ input[aria-invalid='true'] {
 
 .option:has(input:disabled) {
     cursor: not-allowed;
+}
+
+.stack {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+}
+
+.notice__body > .notice {
+    align-self: stretch;
 }
