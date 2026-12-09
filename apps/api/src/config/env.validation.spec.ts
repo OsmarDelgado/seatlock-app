@@ -52,6 +52,20 @@ describe('validateEnv', () => {
         },
     );
 
+    it('defaults both production gates to false and parses them as booleans', () => {
+        const defaults = validateEnv(requiredVars);
+        expect(defaults.ALLOW_MOCK_PAYMENTS).toBe(false);
+        expect(defaults.SEED_DEVELOPMENT_DATA).toBe(false);
+
+        const enabled = validateEnv({ ...requiredVars, ALLOW_MOCK_PAYMENTS: 'true', SEED_DEVELOPMENT_DATA: 'true' });
+        expect(enabled.ALLOW_MOCK_PAYMENTS).toBe(true);
+        expect(enabled.SEED_DEVELOPMENT_DATA).toBe(true);
+    });
+
+    it.each(['ALLOW_MOCK_PAYMENTS', 'SEED_DEVELOPMENT_DATA'])('rejects a %s that is not true or false', (name) => {
+        expect(() => validateEnv({ ...requiredVars, [name]: '1' })).toThrow(new RegExp(name));
+    });
+
     it('leaves SEED_POS_API_KEY optional for the API', () => {
         expect(validateEnv(requiredVars).SEED_POS_API_KEY).toBeUndefined();
         expect(validateEnv({ ...requiredVars, SEED_POS_API_KEY: 'dev-pos-key-0123456789' }).SEED_POS_API_KEY).toBe(

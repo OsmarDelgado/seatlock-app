@@ -148,6 +148,19 @@ export class EnvironmentVariables {
     @IsTimeZone()
     BUSINESS_TIMEZONE = 'America/Mexico_City';
 
+    /**
+     * The only payment gateway is the simulated one (ADR-013). In production the API refuses to start unless an
+     * operator states this explicitly; outside production the mock is always allowed.
+     */
+    @Transform(toBoolean)
+    @IsBoolean()
+    ALLOW_MOCK_PAYMENTS = false;
+
+    /** The seed script creates demo trips and a cashier with a known key, so it does nothing unless this is true. */
+    @Transform(toBoolean)
+    @IsBoolean()
+    SEED_DEVELOPMENT_DATA = false;
+
     /** Plaintext POS key of the development cashier. Only the seed script needs it (and then requires it). */
     @IsOptional()
     @IsString()

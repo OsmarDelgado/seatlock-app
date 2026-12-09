@@ -8,6 +8,8 @@ export const LogEvent = {
     MigrationsFailed: 'migrations.failed',
     SeedCompleted: 'seed.completed',
     SeedFailed: 'seed.failed',
+    SeedSkipped: 'seed.skipped',
+    SeedDevelopmentDataInProduction: 'seed.development_data_in_production',
     HealthDbDown: 'health.db_down',
     HttpInternalError: 'http.internal_error',
     PurchaseConfirmed: 'purchase.confirmed',
