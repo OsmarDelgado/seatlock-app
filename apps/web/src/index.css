@@ -346,3 +346,95 @@ input[aria-invalid='true'] {
     opacity: 0.5;
     cursor: not-allowed;
 }
+
+.trip-meta {
+    margin: 0 0 1rem;
+    color: var(--muted);
+}
+
+.trip-meta .badge {
+    margin-left: 0.5rem;
+}
+
+fieldset {
+    border: 1px solid var(--border);
+    min-width: 0;
+}
+
+fieldset.card {
+    margin-inline: 0;
+}
+
+legend {
+    font-weight: 700;
+    padding-inline: 0.25rem;
+}
+
+.tier-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+}
+
+.tier {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem 1rem;
+    padding-block: 0.6rem;
+    border-bottom: 1px solid #e4e7eb;
+}
+
+.tier:last-child {
+    border-bottom: 0;
+}
+
+.tier p {
+    margin: 0;
+}
+
+.tier__name {
+    font-weight: 600;
+}
+
+.stepper {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+}
+
+.stepper__button {
+    min-width: 2.75rem;
+    padding: 0.4rem 0.7rem;
+}
+
+.stepper__value {
+    min-width: 1.5rem;
+    text-align: center;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+}
+
+.radio {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.6rem;
+    padding-block: 0.4rem;
+    cursor: pointer;
+}
+
+.radio input {
+    margin-top: 0.3rem;
+}
+
+.checkout__submit {
+    width: 100%;
+    font-size: 1.1rem;
+    padding-block: 0.8rem;
+}
+
+.checkout .notice ul {
+    margin: 0.25rem 0 0;
+    padding-left: 1.25rem;
+}
