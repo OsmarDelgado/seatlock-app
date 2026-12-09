@@ -1,52 +1,23 @@
-import { useEffect, useState } from 'react';
 import { getHealth } from '../api/client';
-import type { HealthResponse } from '../api/types';
-
-type HealthState = { kind: 'loading' } | { kind: 'success'; health: HealthResponse } | { kind: 'error' };
-
-function HealthStatus({ state }: { state: HealthState }) {
-    switch (state.kind) {
-        case 'loading':
-            return <p className="status">Checking the service…</p>;
-        case 'success':
-            return (
-                <p className="status status--ok">
-                    Service is {state.health.status}; database is {state.health.db}.
-                </p>
-            );
-        case 'error':
-            return (
-                <p className="status status--error" role="alert">
-                    The service is not available right now. Please try again later.
-                </p>
-            );
-    }
-}
+import { ErrorNotice } from '../components/ErrorNotice';
+import { LoadingNotice } from '../components/LoadingNotice';
+import { PageHeading } from '../components/PageHeading';
+import { useApiResource } from '../hooks/use-api-resource';
 
 export function HomePage() {
-    const [state, setState] = useState<HealthState>({ kind: 'loading' });
-
-    useEffect(() => {
-        const controller = new AbortController();
-        getHealth(controller.signal)
-            .then((health) => {
-                setState({ kind: 'success', health });
-            })
-            .catch(() => {
-                if (!controller.signal.aborted) {
-                    setState({ kind: 'error' });
-                }
-            });
-        return () => {
-            controller.abort();
-        };
-    }, []);
+    const { state, reload } = useApiResource('health', getHealth);
 
     return (
-        <main className="page">
-            <h1>Seatlock</h1>
+        <>
+            <PageHeading>Seatlock</PageHeading>
             <p>Travel tickets with guaranteed seats.</p>
-            <HealthStatus state={state} />
-        </main>
+            {state.status === 'loading' && <LoadingNotice>Checking the service…</LoadingNotice>}
+            {state.status === 'error' && <ErrorNotice error={state.error} onRetry={reload} />}
+            {state.status === 'success' && (
+                <p className="notice notice--success" role="status">
+                    Service is {state.data.status}; database is {state.data.db}.
+                </p>
+            )}
+        </>
     );
 }
